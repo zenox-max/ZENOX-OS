@@ -100,6 +100,46 @@ with a deterministic pattern, directory listings, missing files, and
 rejection or read failure for a cyclic chain, an out-of-range cluster and a
 malformed BPB. Verified in all six boot configurations.
 
+## Write support (M5 stage 3)
+
+Implemented for FAT12/16/32:
+
+- **create** - only 8.3 names; finds a free directory slot, writes a zero-size
+  entry (the free-slot search does not extend directories yet).
+- **write / extend** - allocates clusters on demand, links them to the chain,
+  copies data sector by sector and updates the directory entry size only after
+  the data is on disk. Writes must start at or before EOF (no sparse writes).
+- **truncate** - only to zero: frees the chain, clears the first cluster and the
+  size in the directory entry.
+- **cluster allocation/release** - both FAT copies are updated, the allocation
+  hint advances, and the FAT32 FSInfo free count / next-free hint are updated
+  when the FSInfo sector validates.
+- **ENOSPC** - returned when no free cluster remains; clusters allocated by the
+  failing write are released again and the old chain is restored.
+- **error reporting** - a failed directory-entry update is reported as an I/O
+  error, never as success.
+
+Not supported: long-name creation, directory creation/extension, unlink,
+rename, arbitrary truncate, sparse files, file timestamps.
+
+### Crash consistency
+
+There is no journal and the virtio driver has no flush/barrier support. The
+metadata order is: allocate and link clusters, write data, then update the
+directory entry (size/first cluster). An interruption can therefore leave
+allocated-but-unreferenced clusters (a leak) or a size smaller than the data
+written - never a directory entry pointing at unwritten data. Power-loss
+recovery is not guaranteed.
+
+### Persistence methodology
+
+`tools/test_persistence.py` prepares one GPT disk image, boots ZenoxOS twice
+against the exact same file and runs the init process each time: the first boot
+creates `/PERSIST.TXT` with a deterministic payload and powers off cleanly; the
+second boot reopens and compares it byte for byte. Success requires both a
+clean shutdown and an exact payload match. This proves ordinary persistence
+across a clean reboot, not crash consistency.
+
 ## Known limitations
 
 - Read-only: no writes, no file creation, no FSInfo updates.

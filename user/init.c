@@ -1,0 +1,146 @@
+/*
+ * ZenoxOS init process: the first ring-3 program that uses the file syscalls.
+ *
+ * It reads a known file, then either creates the persistence file and writes
+ * a deterministic payload, or - if it already exists - verifies it byte for
+ * byte. A same-image reboot must therefore print "created" once and
+ * "verified ZENOX-PERSIST-42" on every following boot.
+ *
+ * No libc, no kernel headers, no direct device access: only SYS_* calls.
+ */
+
+typedef unsigned long u64;
+typedef long i64;
+
+#define O_RDONLY 0
+#define O_RDWR   2
+#define O_CREAT  0x40
+#define O_TRUNC  0x200
+
+static const char k_payload[] = "ZENOX-PERSIST-42";
+#define PAYLOAD_LEN 16
+
+static inline i64 zx_syscall3(i64 nr, i64 a, i64 b, i64 c)
+{
+    register i64 r10 __asm__("r10") = 0;
+    register i64 r8 __asm__("r8") = 0;
+    register i64 r9 __asm__("r9") = 0;
+    i64 ret;
+    __asm__ volatile("syscall"
+                     : "=a"(ret), "+D"(a), "+S"(b), "+d"(c), "+r"(r10), "+r"(r8), "+r"(r9)
+                     : "0"(nr)
+                     : "rcx", "r11", "memory");
+    return ret;
+}
+
+static i64 zx_open(const char *path, i64 flags)
+{
+    return zx_syscall3(6, (i64)(u64)path, flags, 0);
+}
+
+static i64 zx_read(i64 fd, void *buf, u64 len)
+{
+    return zx_syscall3(7, fd, (i64)(u64)buf, (i64)len);
+}
+
+static i64 zx_write(i64 fd, const void *buf, u64 len)
+{
+    return zx_syscall3(2, fd, (i64)(u64)buf, (i64)len);
+}
+
+static i64 zx_seek(i64 fd, i64 offset, i64 whence)
+{
+    return zx_syscall3(10, fd, offset, whence);
+}
+
+static i64 zx_close(i64 fd)
+{
+    return zx_syscall3(8, fd, 0, 0);
+}
+
+__attribute__((noreturn)) static void zx_exit(i64 status)
+{
+    zx_syscall3(1, status, 0, 0);
+    for (;;) {
+    }
+}
+
+static u64 kstrlen(const char *s)
+{
+    u64 n = 0;
+    while (s[n]) {
+        n++;
+    }
+    return n;
+}
+
+static void say(const char *s)
+{
+    (void)zx_write(1, s, kstrlen(s));
+}
+
+static int same(const char *a, const char *b, u64 n)
+{
+    for (u64 i = 0; i < n; i++) {
+        if (a[i] != b[i]) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+__attribute__((noreturn)) void _start(void)
+{
+    char buf[64];
+
+    /* 1. Open a known existing file and display it. */
+    const char *hello_path = "/HELLO.TXT";
+    i64 fd = zx_open(hello_path, O_RDONLY);
+    if (fd >= 0) {
+        i64 n = zx_read(fd, buf, sizeof(buf));
+        say("init: hello: ");
+        if (n > 0) {
+            (void)zx_write(1, buf, (u64)n);
+        } else {
+            say("(read failed)");
+        }
+        (void)zx_close(fd);
+    } else {
+        say("init: hello: open failed\n");
+    }
+
+    /* 2. Existing persistence file: verify it. */
+    const char *path = "/PERSIST.TXT";
+    fd = zx_open(path, O_RDONLY);
+    if (fd >= 0) {
+        i64 n = zx_read(fd, buf, sizeof(buf));
+        (void)zx_close(fd);
+        if (n == PAYLOAD_LEN && same(buf, k_payload, PAYLOAD_LEN)) {
+            say("init: verified ZENOX-PERSIST-42\n");
+            zx_exit(0);
+        }
+        say("init: verify FAILED\n");
+        zx_exit(2);
+    }
+
+    /* 3. Create it, write, seek back, read back and verify. */
+    fd = zx_open(path, O_RDWR | O_CREAT | O_TRUNC);
+    if (fd < 0) {
+        say("init: create failed\n");
+        zx_exit(3);
+    }
+    i64 written = zx_write(fd, k_payload, PAYLOAD_LEN);
+    if (zx_seek(fd, 0, 0) < 0) {
+        say("init: seek failed\n");
+        (void)zx_close(fd);
+        zx_exit(4);
+    }
+    i64 n = zx_read(fd, buf, sizeof(buf));
+    (void)zx_close(fd);
+    if (written != PAYLOAD_LEN || n != PAYLOAD_LEN || !same(buf, k_payload, PAYLOAD_LEN)) {
+        say("init: write/readback FAILED\n");
+        zx_exit(5);
+    }
+    say("init: created ZENOX-PERSIST-42\n");
+    zx_exit(0);
+}

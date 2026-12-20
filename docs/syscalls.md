@@ -98,6 +98,41 @@ record table and terminates the thread. A ring-3 fault is equivalent to a
 controlled termination: the kernel records `0x8000000000000000 | vector`,
 prints a diagnostic and kills the process instead of panicking.
 
+## File calls (M5 stage 3)
+
+| Nr | Name | Arguments | Returns |
+|---|---|---|---|
+| 6 | `open` | path, flags, mode | fd (>= 3), or error |
+| 7 | `read` | fd, buf, len | bytes read (0 at EOF) |
+| 8 | `close` | fd | 0 |
+| 9 | `stat` | path, zx_stat_t * | 0 |
+| 10 | `seek` | fd, offset, whence | new position |
+| 11 | `getdents` | fd, buf, len | bytes written |
+
+`SYS_WRITE` (2) serves fd 1 (console) and open file descriptors.
+
+Open flags: `0` read-only, `1` write-only, `2` read/write, `0x40` create,
+`0x200` truncate. Any other bit is rejected with `-EINVAL`.
+
+Userspace structures (stable ABI):
+
+```c
+typedef struct { uint64_t size, ino; uint32_t mode, pad; } zx_stat_t;
+typedef struct { uint64_t ino; uint32_t mode, name_len; char name[56]; } zx_dirent_t;
+```
+
+`seek` origins: 0 = start, 1 = current, 2 = end. The target must be within
+`[0, size]`; overflow is rejected.
+
+Error codes: `EPERM, ENOENT, EIO, EBADF, ENOMEM, EBUSY, ENOTDIR, EMFILE,
+ENOSPC, EINVAL, EFAULT, ENOSYS`.
+
+Descriptors: 0-2 are reserved standard streams (only 1 is backed), files are
+allocated from 3 upward in a per-process table of `FD_MAX = 16` entries, reusing
+the lowest free slot. Each descriptor owns one reference to a VFS file; the
+opening reference is released once the descriptor owns it. All descriptors are
+closed when the process is destroyed.
+
 ## Known limitations
 
 - No file descriptor table (fd 1 is the console by convention).

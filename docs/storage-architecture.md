@@ -25,7 +25,11 @@ Above the block layer (M5 Stage 2):
         |
    VFS core             src/vfs.c        inode/dentry/file/superblock/mount
         |
-   FAT driver           src/fat.c        read-only FAT12/16/32
+   FAT driver           src/fat.c        FAT12/16/32 (read + limited write)
+        |
+   descriptor layer     src/fd.c         per-process descriptor table
+        |
+   file syscalls        src/syscall.c    open/read/write/close/stat/seek/getdents
 ```
 
 See `docs/partition-management.md`, `docs/vfs-architecture.md` and

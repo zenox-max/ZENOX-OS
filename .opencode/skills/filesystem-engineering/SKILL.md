@@ -24,8 +24,17 @@ byte read from removable media is untrusted.
   names, and multi-cluster file reads.
 - Buffers must be kernel memory; user data is copied into kernel buffers by a
   higher layer, never handed to a block driver.
-- No FAT writes, file descriptors or file syscalls yet.
-- Verified 22/22 boot checks and 33/33 self-tests across six configurations.
+- FAT writes: create (8.3 only), write/extend with cluster allocation,
+  truncate-to-zero with chain release, both FAT copies, FSInfo, ENOSPC with
+  rollback. No journal and no flush/barrier - crash consistency is limited and
+  documented.
+- File descriptors (`src/fd.c`): per-process tables, lowest-free allocation,
+  VFS reference counting, close-all at process teardown.
+- File syscalls: `open/read/write/close/stat/seek/getdents` with validated user
+  buffers (`src/uaccess.c`).
+- An init ring-3 process exercises the path; same-image reboot persistence is
+  verified by `tools/test_persistence.py`.
+- Verified 22/22 boot checks and 35/35 self-tests across six configurations.
 
 ## Engineering responsibilities
 

@@ -17,7 +17,7 @@ Verified on this machine (QEMU + OVMF, q35):
 - Boots from a FAT ESP directory **and** from a generated UEFI ISO.
 - Boot integration test: **22/22 checks passed** at 256 MiB, 2048 MiB and
   5120 MiB, with SMP topology and `-cpu max` variants.
-- Kernel self-tests: **33/33 passed** (including ring-3 user processes,
+- Kernel self-tests: **35/35 passed** (including ring-3 user processes,
   preemption, stress/soak, ACPI, APIC, paging, protection, virtio-blk,
   GPT/MBR partitions, VFS and read-only FAT12/16/32).
 - 4-level paging with W^X kernel protection, NX, and guarded kernel stacks.
@@ -26,12 +26,14 @@ Verified on this machine (QEMU + OVMF, q35):
   threads with sleep/wait queues/mutexes, private process address spaces, and
   ring-3 user processes loaded from a static ELF64.
 - Block storage: PCI enumeration, a virtio-blk driver, GPT/MBR partition
-  parsing, a VFS core and a read-only FAT12/16/32 driver.
-- Interactive shell with line editing, history, tab completion and 20 commands:
-  `help about clear cpu date echo logo mem memmap acpi irq cpus threads procs block pci poweroff reboot selftest uptime`.
+  parsing, a VFS, FAT12/16/32 read/write, per-process file descriptors, file
+  syscalls, and a ring-3 init process with verified same-image reboot
+  persistence.
+- Interactive shell with line editing, history, tab completion and 21 commands:
+  `help about clear cpu date echo logo mem memmap acpi irq cpus threads procs block pci init poweroff reboot selftest uptime`.
 - Block storage: PCI enumeration and a virtio-blk driver over the modern
   virtio-pci MMIO interface, with a generic validated block layer.
-- Not yet present: file syscalls, networking, desktop.
+- Not yet present: networking, desktop.
 
 See [PROJECT_STATUS.md](PROJECT_STATUS.md) for the detailed, evidence-based
 status.

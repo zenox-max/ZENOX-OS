@@ -100,14 +100,16 @@ Write-Host "Assembler : $(& $Nasm -v)"
 $UserDir = Join-Path $Root 'user'
 $UserOut = Join-Path $BuildDir 'user'
 New-Item -ItemType Directory -Force -Path $UserOut | Out-Null
-$UserObj = Join-Path $UserOut 'hello.o'
-$UserElf = Join-Path $UserOut 'hello.elf'
-& $Clang --target=x86_64-unknown-elf -ffreestanding -fno-stack-protector -mno-red-zone `
-    -mcmodel=large -O2 -nostdlib -c (Join-Path $UserDir 'hello.c') -o $UserObj
-if ($LASTEXITCODE -ne 0) { throw 'User program compile failed' }
-& $LdLld -T (Join-Path $UserDir 'user.ld') --no-dynamic-linker -o $UserElf $UserObj
-if ($LASTEXITCODE -ne 0) { throw 'User program link failed' }
-Write-Host ("User ELF  : {0} ({1:N0} bytes)" -f $UserElf, (Get-Item $UserElf).Length)
+foreach ($prog in 'hello', 'init') {
+    $UserObj = Join-Path $UserOut ($prog + '.o')
+    $UserElf = Join-Path $UserOut ($prog + '.elf')
+    & $Clang --target=x86_64-unknown-elf -ffreestanding -fno-stack-protector -mno-red-zone `
+        -mcmodel=large -O2 -nostdlib -c (Join-Path $UserDir ($prog + '.c')) -o $UserObj
+    if ($LASTEXITCODE -ne 0) { throw "User program compile failed: $prog" }
+    & $LdLld -T (Join-Path $UserDir 'user.ld') --no-dynamic-linker -o $UserElf $UserObj
+    if ($LASTEXITCODE -ne 0) { throw "User program link failed: $prog" }
+    Write-Host ("User ELF  : {0} ({1:N0} bytes)" -f $UserElf, (Get-Item $UserElf).Length)
+}
 
 $Objects = New-Object System.Collections.Generic.List[string]
 $CSources = Get-ChildItem -Path (Join-Path $Root 'src') -Filter '*.c' | Sort-Object Name

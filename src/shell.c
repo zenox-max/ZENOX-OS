@@ -17,6 +17,7 @@
 #include "pci.h"
 #include "partition.h"
 #include "vfs.h"
+#include "fd.h"
 #include "syscall.h"
 #include "timer.h"
 #include "cpu.h"
@@ -60,6 +61,7 @@ static int cmd_threads(int argc, char **argv);
 static int cmd_procs(int argc, char **argv);
 static int cmd_block(int argc, char **argv);
 static int cmd_pci(int argc, char **argv);
+static int cmd_init(int argc, char **argv);
 static int cmd_poweroff(int argc, char **argv);
 static int cmd_reboot(int argc, char **argv);
 static int cmd_selftest(int argc, char **argv);
@@ -82,6 +84,7 @@ static const cmd_t g_cmds[] = {
     { "procs",    NULL,   "Process table and address-space switches",      cmd_procs    },
     { "block",    NULL,   "Block devices, virtio-blk state and I/O stats",  cmd_block    },
     { "pci",      NULL,   "PCI devices, BARs and sizes",                     cmd_pci      },
+    { "init",     NULL,   "Mount the root filesystem and launch init",       cmd_init     },
     { "poweroff", "off",  "Power off the machine via ACPI",               cmd_poweroff },
     { "reboot",   NULL,   "Reset the machine",                            cmd_reboot   },
     { "selftest", NULL,   "Run the kernel self-test suite",               cmd_selftest },
@@ -574,6 +577,44 @@ static int cmd_block(int argc, char **argv)
     kprintf("  I/O        : %llu requests, %llu bytes, %llu device errors, %llu rejected\n",
             (unsigned long long)block_requests(), (unsigned long long)block_bytes(),
             (unsigned long long)block_errors(), (unsigned long long)block_rejected());
+    return 0;
+}
+
+static partition_table_t g_init_table;
+
+static int cmd_init(int argc, char **argv)
+{
+    (void)argc;
+    (void)argv;
+    if (vfs_mount_count() == 0) {
+        bool mounted = false;
+        for (uint32_t d = 0; d < block_count() && !mounted; d++) {
+            block_device_t *disk = block_get(d);
+            if (disk == NULL || disk->sector_count < 2) {
+                continue;
+            }
+            if (partition_scan(disk, &g_init_table) != PART_OK) {
+                continue;
+            }
+            for (uint32_t i = 0; i < g_init_table.count && !mounted; i++) {
+                if (vfs_mount(&g_init_table.parts[i].dev, "/", "fat") == VFS_OK) {
+                    mounted = true;
+                }
+            }
+        }
+        if (!mounted) {
+            kprintf("init: cannot mount a root filesystem\n");
+            return 1;
+        }
+    }
+    extern const uint8_t user_init_start[];
+    extern const uint8_t user_init_end[];
+    const size_t size = (size_t)(user_init_end - user_init_start);
+    if (!process_spawn_user("init", user_init_start, size, 0, 0, NULL)) {
+        kprintf("init: spawn failed\n");
+        return 1;
+    }
+    kprintf("init: launched\n");
     return 0;
 }
 
@@ -2840,6 +2881,229 @@ static void test_file_io(void)
     }
     test_report(fails == 0, "file descriptors + file syscalls", detail);
 }
+static volatile uint32_t g_fd_owner_done;
+
+static void fd_owner_worker(void *arg)
+{
+    process_t *p = (process_t *)arg;
+    process_enter(p);
+    vfs_file_t *f = NULL;
+    if (vfs_open("/f12/HELLO.TXT", &f) == VFS_OK) {
+        (void)fd_alloc(&p->fds, f);
+        vfs_close(f); /* the descriptor keeps its own reference */
+    }
+    g_fd_owner_done = 1;
+    thread_exit();
+}
+
+static void test_file_lifecycle(void)
+{
+    static uint8_t chunk[65536];
+    static uint8_t back[65536];
+    unsigned fails = 0;
+    partition_table_t gpt;
+
+    if (partition_scan(block_get(1), &gpt) != PART_OK || gpt.count < 3) {
+        test_report(false, "file lifecycle + ENOSPC + fd limits", "GPT fixture unusable");
+        return;
+    }
+    if (vfs_mount(&gpt.parts[0].dev, "/f12", "fat") != VFS_OK) {
+        test_report(false, "file lifecycle + ENOSPC + fd limits", "cannot mount FAT12");
+        return;
+    }
+    for (uint32_t i = 0; i < sizeof(chunk); i++) {
+        chunk[i] = (uint8_t)(i * 13u + 7u);
+    }
+
+    /* Multi-cluster write, partial reads, extension, boundary and EOF reads,
+     * truncation and rewrite. */
+    vfs_file_t *f = NULL;
+    if (vfs_open_flags("/f12/MULTI.BIN", VFS_O_RDWR | VFS_O_CREAT | VFS_O_TRUNC, &f) != VFS_OK) {
+        fails |= 1u << 0;
+    } else {
+        size_t wrote = 0;
+        size_t got = 0;
+        size_t total = 0;
+        if (vfs_write(f, chunk, 5000, &wrote) != VFS_OK || wrote != 5000) fails |= 1u << 0;
+        if (vfs_seek(f, 0) != VFS_OK) fails |= 1u << 0;
+        while (total < 5000) {
+            if (vfs_read(f, back + total, 100, &got) != VFS_OK || got == 0) {
+                fails |= 1u << 1;
+                break;
+            }
+            total += got;
+        }
+        if (total != 5000 || memcmp(back, chunk, 5000) != 0) fails |= 1u << 1;
+
+        if (vfs_seek(f, 5000) != VFS_OK) fails |= 1u << 2;
+        if (vfs_write(f, chunk + 5000, 3000, &wrote) != VFS_OK || wrote != 3000) fails |= 1u << 2;
+        vfs_stat_t st;
+        if (vfs_stat("/f12/MULTI.BIN", &st) != VFS_OK || st.size != 8000) fails |= 1u << 2;
+
+        if (vfs_seek(f, 508) != VFS_OK) fails |= 1u << 3;
+        if (vfs_read(f, back, 8, &got) != VFS_OK || got != 8 || memcmp(back, chunk + 508, 8) != 0) {
+            fails |= 1u << 3; /* read across a cluster boundary */
+        }
+        if (vfs_seek(f, 8000) != VFS_OK) fails |= 1u << 3;
+        if (vfs_read(f, back, 16, &got) != VFS_OK || got != 0) fails |= 1u << 3; /* EOF */
+        vfs_close(f);
+
+        if (vfs_open_flags("/f12/MULTI.BIN", VFS_O_RDWR | VFS_O_TRUNC, &f) != VFS_OK) {
+            fails |= 1u << 4;
+        } else {
+            if (vfs_write(f, chunk, 1000, &wrote) != VFS_OK || wrote != 1000) fails |= 1u << 4;
+            if (vfs_seek(f, 0) != VFS_OK) fails |= 1u << 4;
+            if (vfs_read(f, back, 1000, &got) != VFS_OK || got != 1000 ||
+                memcmp(back, chunk, 1000) != 0) fails |= 1u << 4;
+            vfs_close(f);
+        }
+    }
+
+    /* Empty file. */
+    if (vfs_open_flags("/f12/EMPTY2.TXT", VFS_O_RDWR | VFS_O_CREAT | VFS_O_TRUNC, &f) == VFS_OK) {
+        size_t got = 123;
+        if (vfs_read(f, back, 16, &got) != VFS_OK || got != 0) fails |= 1u << 5;
+        vfs_close(f);
+    } else {
+        fails |= 1u << 5;
+    }
+
+    /* Fragmented reuse: A and B allocated, A released, C must reuse A. */
+    static const char *const frag_names[3] = { "/f12/FRAG_A.BIN", "/f12/FRAG_B.BIN", "/f12/FRAG_C.BIN" };
+    for (int i = 0; i < 3; i++) {
+        if (vfs_open_flags(frag_names[i], VFS_O_RDWR | VFS_O_CREAT | VFS_O_TRUNC, &f) != VFS_OK) {
+            fails |= 1u << 6;
+            continue;
+        }
+        size_t wrote = 0;
+        if (vfs_write(f, chunk, 2048, &wrote) != VFS_OK || wrote != 2048) fails |= 1u << 6;
+        vfs_close(f);
+    }
+    if (vfs_open_flags("/f12/FRAG_A.BIN", VFS_O_WRONLY | VFS_O_TRUNC, &f) == VFS_OK) {
+        vfs_close(f);
+    } else {
+        fails |= 1u << 6;
+    }
+    if (vfs_open_flags("/f12/FRAG_C.BIN", VFS_O_RDWR | VFS_O_TRUNC, &f) == VFS_OK) {
+        size_t wrote = 0;
+        if (vfs_write(f, chunk, 2048, &wrote) != VFS_OK || wrote != 2048) fails |= 1u << 6;
+        vfs_close(f);
+    } else {
+        fails |= 1u << 6;
+    }
+    if (vfs_open("/f12/FRAG_B.BIN", &f) == VFS_OK) {
+        size_t got = 0;
+        if (vfs_read(f, back, 2048, &got) != VFS_OK || got != 2048 || memcmp(back, chunk, 2048) != 0) {
+            fails |= 1u << 6;
+        }
+        vfs_close(f);
+    } else {
+        fails |= 1u << 6;
+    }
+
+    /* ENOSPC: fill the FAT12 partition, verify partial data, truncate, reuse. */
+    if (vfs_open_flags("/f12/FILL.BIN", VFS_O_RDWR | VFS_O_CREAT | VFS_O_TRUNC, &f) != VFS_OK) {
+        fails |= 1u << 7;
+    } else {
+        size_t total = 0;
+        size_t wrote = 0;
+        int rc = VFS_OK;
+        while (total < 4u * 1024u * 1024u) {
+            rc = vfs_write(f, chunk, 4096, &wrote);
+            total += wrote;
+            if (rc != VFS_OK || wrote < 4096) {
+                break;
+            }
+        }
+        if (rc != VFS_ENOSPC) fails |= 1u << 7;
+        if (total == 0) fails |= 1u << 8;
+        if (vfs_seek(f, 0) != VFS_OK) {
+            fails |= 1u << 8;
+        } else {
+            size_t got = 0;
+            if (vfs_read(f, back, 100, &got) != VFS_OK || got != 100 || memcmp(back, chunk, 100) != 0) {
+                fails |= 1u << 8; /* earlier data preserved */
+            }
+        }
+        vfs_close(f);
+        if (vfs_open_flags("/f12/FILL.BIN", VFS_O_RDWR | VFS_O_TRUNC, &f) != VFS_OK) {
+            fails |= 1u << 9;
+        } else {
+            size_t wrote2 = 0;
+            size_t got2 = 0;
+            if (vfs_write(f, chunk, 4096, &wrote2) != VFS_OK || wrote2 != 4096) fails |= 1u << 9;
+            if (vfs_seek(f, 0) != VFS_OK) fails |= 1u << 9;
+            if (vfs_read(f, back, 4096, &got2) != VFS_OK || got2 != 4096 ||
+                memcmp(back, chunk, 4096) != 0) fails |= 1u << 9; /* clusters were released and reused */
+            vfs_close(f);
+        }
+    }
+
+    /* Descriptor exhaustion and lowest-slot reuse. */
+    {
+        uint32_t n = 0;
+        while (n < FD_MAX) {
+            vfs_file_t *nf = NULL;
+            if (vfs_open("/f12/HELLO.TXT", &nf) != VFS_OK) {
+                break;
+            }
+            int fd = fd_alloc(&process_kernel()->fds, nf);
+            if (fd < 0) {
+                vfs_close(nf);
+                break;
+            }
+            n++;
+        }
+        if (n != FD_MAX - FD_FIRST) fails |= 1u << 10;
+        vfs_file_t *extra = NULL;
+        if (vfs_open("/f12/HELLO.TXT", &extra) == VFS_OK) {
+            if (fd_alloc(&process_kernel()->fds, extra) != VFS_EMFILE) fails |= 1u << 10;
+            vfs_close(extra);
+        } else {
+            fails |= 1u << 10;
+        }
+        if (fd_close(&process_kernel()->fds, FD_FIRST) != VFS_OK) fails |= 1u << 11;
+        if (fd_close(&process_kernel()->fds, FD_FIRST) != VFS_EINVAL) fails |= 1u << 11;
+        vfs_file_t *reuse = NULL;
+        if (vfs_open("/f12/HELLO.TXT", &reuse) == VFS_OK) {
+            int fd = fd_alloc(&process_kernel()->fds, reuse);
+            if (fd != FD_FIRST) fails |= 1u << 11;
+            if (fd >= 0) (void)fd_close(&process_kernel()->fds, (uint32_t)fd);
+        } else {
+            fails |= 1u << 11;
+        }
+        fd_close_all(&process_kernel()->fds);
+        if (fd_open_count(&process_kernel()->fds) != 0) fails |= 1u << 11;
+    }
+
+    /* A dying process closes its descriptors and drops their references. */
+    {
+        wait_threads_idle();
+        const uint32_t open0 = vfs_open_files();
+        process_t *p = process_create("fd-owner");
+        g_fd_owner_done = 0;
+        if (!p || !thread_create("fd-owner-thread", fd_owner_worker, p)) {
+            fails |= 1u << 12;
+        } else {
+            for (int i = 0; i < 200 && g_fd_owner_done == 0; i++) {
+                thread_sleep(1);
+            }
+            wait_threads_idle();
+            if (vfs_open_files() != open0) fails |= 1u << 12;
+        }
+    }
+
+    (void)vfs_unmount("/f12");
+
+    char detail[190];
+    if (fails == 0) {
+        ksnprintf(detail, sizeof(detail),
+                  "multi-cluster write/extend/truncate, partial reads, cluster-boundary reads, ENOSPC + release/reuse, fd exhaustion + lowest-slot reuse, process fd cleanup");
+    } else {
+        ksnprintf(detail, sizeof(detail), "failure bitmask 0x%x", fails);
+    }
+    test_report(fails == 0, "file lifecycle + ENOSPC + fd limits", detail);
+}
 static int cmd_selftest(int argc, char **argv)
 {
     (void)argc;
@@ -2885,6 +3149,7 @@ static int cmd_selftest(int argc, char **argv)
     test_partition();
     test_fs();
     test_file_io();
+    test_file_lifecycle();
 
     int cpp_failures = cpp_selftest();
     char cpp_detail[64];

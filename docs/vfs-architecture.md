@@ -101,6 +101,19 @@ file metadata, case-insensitive lookup, invalid/missing paths, directory
 listing, opening/unmount blocking, unmount of root, malformed image
 rejection. Verified in all six boot configurations.
 
+## Write operations (M5 stage 3)
+
+`vfs_ops_t` gained `write`, `create` and `truncate`. `vfs_open_flags()` accepts
+read-only / write-only / read-write plus create and truncate; `vfs_create()`
+creates through the parent directory. Files are reference counted
+(`vfs_file_t.refs`) and file objects are allocated from a pool of 32.
+
+The per-process descriptor layer (`src/fd.h`) maps small integers to VFS file
+objects: lowest-free allocation, reuse after close, ownership validation,
+`EMFILE` on exhaustion, and close-all during process destruction. The VFS is
+still not internally locked; descriptors and file operations are used from one
+thread per address space.
+
 ## Known limitations
 
 - Read-only operations only; no create, unlink, rename, mkdir, write.

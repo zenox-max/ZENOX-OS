@@ -18,7 +18,7 @@ Last updated: 2026-12-20
 - **M2 - paging and memory protection**: complete.
 - **M3 - platform and interrupt-controller modernization**: complete.
 - **M4 - execution model**: **complete** (kernel threads, preemptive scheduler, processes and address spaces, syscalls and privilege infrastructure, ELF loading and ring-3 user mode, Stage 6 verification).
-- **M5 - storage**: **Stage 2 complete** (block layer + virtio-blk, GPT/MBR partitions, VFS core and read-only FAT12/16/32); later stages awaiting authorization.
+- **M5 - storage**: **Stage 3 complete** (block layer + virtio-blk, partitions, VFS, FAT12/16/32 read/write, file descriptors, file syscalls, init process and same-image reboot persistence); later stages awaiting authorization.
 
 ## M3 summary
 
@@ -112,26 +112,45 @@ Last updated: 2026-12-20
 - Documented in `docs/partition-management.md`, `docs/vfs-architecture.md` and
   `docs/fat-filesystem.md`.
 
+## M5 Stage 3 summary
+
+- **File descriptors** (`src/fd.h/.c`): per-process table (`FD_MAX 16`, files
+  from fd 3), lowest-free allocation and reuse, VFS file reference counting,
+  ownership validation, `EMFILE` on exhaustion, close-all at process teardown.
+- **File syscalls** (`src/syscall.c/.h`): `open(6)`, `read(7)`, `close(8)`,
+  `stat(9)`, `seek(10)`, `getdents(11)`; numbers 0-5 unchanged and `write(2)`
+  extended to file descriptors. All user buffers go through the validated
+  `copy_from_user`/`copy_to_user` path.
+- **FAT writes** (`src/fat.c`): file creation (8.3), write/extend with cluster
+  allocation, truncate-to-zero with chain release, both FAT copies, FSInfo
+  updates, directory-entry size/cluster updates, `ENOSPC` with rollback.
+- **Init process** (`user/init.c`): a static ring-3 ELF launched by the `init`
+  shell command that mounts the root filesystem; it reads a known file, then
+  creates or verifies `/PERSIST.TXT`.
+- **Same-image reboot persistence** (`tools/test_persistence.py`): boot 1 on a
+  prepared GPT image creates the payload and powers off cleanly; boot 2 on the
+  exact same file verifies it byte for byte.
+
 ## Build status
 
 - `.\build.ps1` - **passing**. Produces
-  `build/esp/EFI/BOOT/BOOTX64.EFI` (152,576 bytes, PE32+, EFI application,
-  entry `efi_entry`), `build/user/hello.elf` (13,040-byte user program) and
-  `build/zenox.iso` (8,595,456 bytes).
+  `build/esp/EFI/BOOT/BOOTX64.EFI` (179,712 bytes, PE32+, EFI application,
+  entry `efi_entry`), `build/user/hello.elf` (13,040 bytes),
+  `build/user/init.elf` (9,112 bytes) and `build/zenox.iso` (8,622,080 bytes).
 - Toolchain: Clang 23.1.7, NASM 3.02, lld-link 23.1.7, QEMU 11.2.0, Python 3.15.
 
 ## Test results (verified)
 
 | Configuration | Result |
 |---|---|
-| ESP, 256 MiB | **22/22 boot checks**, 33/33 self-tests |
-| ISO, 256 MiB | **22/22 boot checks**, 33/33 self-tests |
-| ESP, 2048 MiB | **22/22 boot checks**, 33/33 self-tests |
-| ESP, 5120 MiB (RAM above 4 GiB) | **22/22 boot checks**, 33/33 self-tests |
-| ESP, `-smp 2` | **22/22 boot checks**, 33/33 self-tests |
-| ESP, `-cpu max` | **22/22 boot checks**, 33/33 self-tests |
+| ESP, 256 MiB | **22/22 boot checks**, 35/35 self-tests |
+| ISO, 256 MiB | **22/22 boot checks**, 35/35 self-tests |
+| ESP, 2048 MiB | **22/22 boot checks**, 35/35 self-tests |
+| ESP, 5120 MiB (RAM above 4 GiB) | **22/22 boot checks**, 35/35 self-tests |
+| ESP, `-smp 2` | **22/22 boot checks**, 35/35 self-tests |
+| ESP, `-cpu max` | **22/22 boot checks**, 35/35 self-tests |
 
-The 33 kernel self-test suites include strings, framebuffer, PMM, heap
+The 35 kernel self-test suites include strings, framebuffer, PMM, heap
 (slab/large/aligned/free/reuse/double-free), IDT (256 gates), timer rate
 accuracy (APIC vs PIT), RTC, CPUID/TSC, COM1/i8042, paging, protection and
 fault recovery, ACPI, APIC + vector registry, SMP topology, kernel threads,
@@ -140,7 +159,8 @@ isolation, TSS + IST privilege infrastructure, system calls + user pointers,
 ELF64 loader + validation, ring-3 user mode + process lifecycle, simultaneous
 user processes, syscall fuzzing, privilege/return-context validation, process
 lifecycle stress, concurrency soak, block storage + virtio-blk, partition tables (GPT/MBR), VFS + FAT12/16/32,
-and the C++ runtime.
+file descriptors + file syscalls, file lifecycle + ENOSPC + fd limits, and the
+C++ runtime.
 
 ## Verified limitations
 
@@ -243,6 +263,16 @@ panic path de-duplicated on serial.
 - Test robustness: the soak's time-boxed loop was timing-sensitive; it now
   targets a spawn count with a generous bound.
 
+**M5 stage 3**:
+
+- `fd_alloc` takes an additional reference to the VFS file, but `SYS_OPEN`
+  never released the opener's reference: every opened-and-closed file leaked
+  one reference and its VFS slot. Found by the process-descriptor cleanup test.
+- `close()` on an invalid descriptor returned `EINVAL` although the ABI
+  documents `EBADF`; the syscall wrapper now maps it.
+- The persistence assertion compared 9 bytes against a 10-byte marker (test
+  bug; the filesystem write and remount read-back were correct).
+
 ## Other known limitations
 
 - Identity-mapped kernel only; no per-process address spaces, user mode or
@@ -279,26 +309,26 @@ validation, process lifecycle stress, concurrency soak), fixed test and user
 program defects, and produced the release audit. Full evidence is in
 `docs/stage6-verification.md`.
 
-## M5 Stage 3 - proposed, awaiting authorization
+## M5 Stage 4 - proposed, awaiting authorization
 
-M5 Stage 2 (partitions, VFS core, read-only FAT) is complete. Proposed
-Stage 3:
+M5's stated exit criteria are now met (a user program reads and writes files
+through syscalls and the data survives a clean reboot). Proposed Stage 4
+hardens and completes the storage stack:
 
-1. **File-descriptor layer**: per-process descriptor table, `vfs_file`
-   ownership, reference counting and close-on-exit cleanup.
-2. **File syscalls**: `open`, `read`, `write`, `close`, `stat`, `seek`,
-   `getdents` with validated user buffers through the existing syscall ABI.
-3. **FAT write support**: cluster allocation, FAT and directory-entry updates,
-   with documented crash-consistency limits (no journal), FSInfo handling and
-   ENOSPC behavior.
-4. **Init user process**: a minimal user program that opens, reads and writes
-   files through syscalls, alongside the kernel shell.
-5. **Tests**: file round trips, descriptor exhaustion, invalid descriptors,
-   partial writes, ENOSPC, persistence across a reboot of the same disk image,
-   and the full regression matrix.
+1. **Durability**: negotiate `VIRTIO_BLK_F_FLUSH` and implement flush/barrier
+   in the block layer and FAT metadata updates.
+2. **Filesystem completeness**: long-name creation, `mkdir`, `unlink`,
+   `rename`, arbitrary truncate, directory extension.
+3. **Crash testing**: power-cut the guest mid-write and verify the documented
+   recovery limits (leak detection, fsck-style validation) rather than
+   claiming journaled consistency.
+4. **AHCI driver** as a second block backend to prove the block-layer
+   interface, on the same regression matrix.
+5. **User shell**: a ring-3 shell over the file syscalls, kept beside the
+   kernel shell.
 
-Exit criteria for M5 remain: a user program reads and writes files through
-syscalls, and the data survives a reboot.
+Exit criteria: durable, validated file operations across a power cut within
+the documented limits, and two independent block drivers.
 
 ## Dependencies
 

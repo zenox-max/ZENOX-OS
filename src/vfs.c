@@ -192,6 +192,17 @@ uint32_t vfs_mount_count(void)
     return n;
 }
 
+uint32_t vfs_open_files(void)
+{
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < VFS_MAX_FILES; i++) {
+        if (g_files[i].used) {
+            n++;
+        }
+    }
+    return n;
+}
+
 const vfs_mount_t *vfs_mount_at(uint32_t index)
 {
     uint32_t n = 0;

@@ -9,7 +9,7 @@ extern "C" {
 #endif
 
 #define VFS_MAX_MOUNTS   4
-#define VFS_MAX_FILES    8
+#define VFS_MAX_FILES    32
 #define VFS_MAX_FS       4
 #define VFS_NAME_MAX     64
 #define VFS_PATH_MAX     256
@@ -111,6 +111,7 @@ int  vfs_register(const vfs_ops_t *ops);
 int  vfs_mount(block_device_t *dev, const char *path, const char *fs_name);
 int  vfs_unmount(const char *path);
 uint32_t vfs_mount_count(void);
+uint32_t vfs_open_files(void);
 const vfs_mount_t *vfs_mount_at(uint32_t index);
 
 int  vfs_stat(const char *path, vfs_stat_t *out);

@@ -205,6 +205,7 @@ static uint64_t sys_open(uint64_t path, uint64_t flags, uint64_t mode,
         vfs_close(file);
         return zx_error(fd);
     }
+    vfs_close(file); /* the descriptor owns its own reference now */
     return (uint64_t)fd;
 }
 

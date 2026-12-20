@@ -28,6 +28,13 @@ extern "C" {
 
 #define ZX_EPERM     1
 #define ZX_ENOENT    2
+#define ZX_EIO       5
+#define ZX_EBADF     9
+#define ZX_ENOMEM   12
+#define ZX_EBUSY    16
+#define ZX_ENOTDIR  20
+#define ZX_EMFILE   24
+#define ZX_ENOSPC   28
 #define ZX_EBADF     9
 #define ZX_EFAULT   14
 #define ZX_EINVAL   22
@@ -46,8 +53,29 @@ enum {
     SYS_INFO   = 3,
     SYS_YIELD  = 4,
     SYS_SLEEP  = 5,
+    SYS_OPEN   = 6,
+    SYS_READ   = 7,
+    SYS_CLOSE  = 8,
+    SYS_STAT   = 9,
+    SYS_SEEK   = 10,
+    SYS_GETDENTS = 11,
     SYS_COUNT
 };
+
+/* Userspace-visible metadata structures (stable ABI). */
+typedef struct {
+    uint64_t size;
+    uint64_t ino;
+    uint32_t mode;
+    uint32_t pad;
+} zx_stat_t;
+
+typedef struct {
+    uint64_t ino;
+    uint32_t mode;
+    uint32_t name_len;
+    char     name[56];
+} zx_dirent_t;
 
 enum {
     SYSINFO_ABI_VERSION = 0,

@@ -24,6 +24,8 @@ extern "C" {
 #define VFS_EBUSY      (-7)
 #define VFS_ENOTEMPTY  (-8)
 #define VFS_ENOSYS     (-9)
+#define VFS_ENOSPC     (-10)
+#define VFS_EFAULT     (-11)
 
 #define VFS_MODE_DIR  0x4000u
 #define VFS_MODE_FILE 0x8000u
@@ -54,6 +56,7 @@ typedef struct vfs_file {
     vfs_dentry_t *dentry;
     uint64_t pos;
     uint32_t flags;
+    uint32_t refs;
     bool     used;
 } vfs_file_t;
 
@@ -67,8 +70,19 @@ typedef struct vfs_ops {
                     char *name, size_t name_len, uint32_t *mode, uint64_t *ino);
     int  (*read)(struct vfs_superblock *sb, vfs_inode_t *inode, uint64_t pos,
                  void *buf, size_t len, size_t *done);
+    int  (*write)(struct vfs_superblock *sb, vfs_inode_t *inode, uint64_t pos,
+                  const void *buf, size_t len, size_t *done);
+    int  (*create)(struct vfs_superblock *sb, vfs_inode_t *dir, const char *name,
+                   uint32_t mode, vfs_inode_t **out);
+    int  (*truncate)(struct vfs_superblock *sb, vfs_inode_t *inode, uint64_t size);
     void (*put_inode)(struct vfs_superblock *sb, vfs_inode_t *inode);
 } vfs_ops_t;
+
+#define VFS_O_RDONLY 0u
+#define VFS_O_WRONLY 1u
+#define VFS_O_RDWR   2u
+#define VFS_O_CREAT  0x40u
+#define VFS_O_TRUNC  0x200u
 
 typedef struct vfs_superblock {
     uint32_t fs_id;
@@ -101,11 +115,17 @@ const vfs_mount_t *vfs_mount_at(uint32_t index);
 
 int  vfs_stat(const char *path, vfs_stat_t *out);
 int  vfs_open(const char *path, vfs_file_t **out);
+int  vfs_open_flags(const char *path, uint32_t flags, vfs_file_t **out);
+int  vfs_create(const char *path, uint32_t mode);
 int  vfs_read(vfs_file_t *file, void *buf, size_t len, size_t *done);
+int  vfs_write(vfs_file_t *file, const void *buf, size_t len, size_t *done);
 int  vfs_seek(vfs_file_t *file, uint64_t pos);
 void vfs_close(vfs_file_t *file);
+void vfs_file_ref(vfs_file_t *file);
 int  vfs_readdir(const char *path, uint32_t index, char *name, size_t name_len,
                  uint32_t *mode, uint64_t *ino);
+int  vfs_readdir_file(vfs_file_t *file, uint32_t index, char *name, size_t name_len,
+                      uint32_t *mode, uint64_t *ino);
 const char *vfs_error_name(int err);
 
 #ifdef __cplusplus

@@ -37,6 +37,7 @@ void process_init(void)
     strncpy(kernel->name, "kernel", PROCESS_NAME_MAX - 1);
     kernel->state = PROCESS_RUNNING;
     kernel->pml4 = paging_kernel_root();
+    fd_table_init(&kernel->fds);
     g_next_pid = 1;
     g_created = 0;
     g_exited = 0;
@@ -101,6 +102,7 @@ process_t *process_create(const char *name)
     strncpy(p->name, name, PROCESS_NAME_MAX - 1);
     p->state = PROCESS_READY;
     p->pml4 = pml4;
+    fd_table_init(&p->fds);
     g_created++;
     irq_restore(flags);
     return p;
@@ -153,6 +155,7 @@ void process_destroy(process_t *p)
     if (p == NULL || p == &g_processes[0] || p->pml4 == 0) {
         return;
     }
+    fd_close_all(&p->fds);
     paging_destroy_address_space(p->pml4);
     memset(p, 0, sizeof(*p));
     g_exited++;

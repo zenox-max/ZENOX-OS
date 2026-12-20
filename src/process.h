@@ -3,6 +3,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include "paging.h"
+#include "fd.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -33,6 +34,7 @@ typedef struct process {
     uint64_t aux;           /* user program third argument                    */
     int64_t  exit_status;
     uint32_t exit_valid;
+    fd_table_t fds;
 } process_t;
 
 typedef struct {

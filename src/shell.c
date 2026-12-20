@@ -2666,6 +2666,180 @@ static void test_fs(void)
     test_report(fails == 0, "VFS + FAT12/16/32", detail);
 }
 
+static bool write_process_va(process_t *p, uint64_t va, const void *src, size_t len)
+{
+    page_flags_t f;
+    if (!paging_query_in(p->pml4, va & ~(uint64_t)(PAGE_SIZE - 1u), &f)) {
+        return false;
+    }
+    memcpy((void *)(uintptr_t)(f.phys + (va & (PAGE_SIZE - 1u))), src, len);
+    return true;
+}
+
+static bool read_process_va(process_t *p, uint64_t va, void *dst, size_t len)
+{
+    page_flags_t f;
+    if (!paging_query_in(p->pml4, va & ~(uint64_t)(PAGE_SIZE - 1u), &f)) {
+        return false;
+    }
+    memcpy(dst, (const void *)(uintptr_t)(f.phys + (va & (PAGE_SIZE - 1u))), len);
+    return true;
+}
+
+static void test_file_io(void)
+{
+    unsigned fails = 0;
+    partition_table_t gpt;
+    if (partition_scan(block_get(1), &gpt) != PART_OK || gpt.count < 3) {
+        test_report(false, "file descriptors + file syscalls", "GPT fixture unusable");
+        return;
+    }
+    if (vfs_mount_count() == 0) {
+        if (vfs_mount(&gpt.parts[1].dev, "/", "fat") != VFS_OK) {
+            test_report(false, "file descriptors + file syscalls", "cannot mount the FAT16 root");
+            return;
+        }
+    }
+
+    /* VFS-level write / seek / read / extend / truncate. */
+    vfs_file_t *f = NULL;
+    if (vfs_open_flags("/IO.TXT", VFS_O_RDWR | VFS_O_CREAT | VFS_O_TRUNC, &f) != VFS_OK) {
+        fails |= 1u << 0;
+    } else {
+        const char payload[] = "descriptor-io";
+        size_t wrote = 0;
+        size_t got = 0;
+        char rb[32];
+        if (vfs_write(f, payload, sizeof(payload) - 1, &wrote) != VFS_OK ||
+            wrote != sizeof(payload) - 1) fails |= 1u << 0;
+        if (vfs_seek(f, 0) != VFS_OK) fails |= 1u << 0;
+        memset(rb, 0, sizeof(rb));
+        if (vfs_read(f, rb, sizeof(rb), &got) != VFS_OK || got != sizeof(payload) - 1 ||
+            memcmp(rb, payload, got) != 0) fails |= 1u << 0;
+        if (vfs_write(f, "XYZ", 3, &wrote) != VFS_OK || wrote != 3) fails |= 1u << 0;
+        vfs_close(f);
+        vfs_stat_t st;
+        if (vfs_stat("/IO.TXT", &st) != VFS_OK || st.size != sizeof(payload) - 1 + 3) {
+            fails |= 1u << 0;
+        }
+    }
+    if (vfs_open_flags("/IO.TXT", VFS_O_WRONLY | VFS_O_TRUNC, &f) != VFS_OK) {
+        fails |= 1u << 1;
+    } else {
+        vfs_close(f);
+        vfs_stat_t st;
+        if (vfs_stat("/IO.TXT", &st) != VFS_OK || st.size != 0) fails |= 1u << 1;
+    }
+
+    /* File syscalls inside a private process address space. */
+    process_t *p = process_create("file-test");
+    if (!p || !process_map_page(p, PAGING_USER_BASE, PTE_WRITE | PTE_NX) ||
+        !process_enter(p)) {
+        fails |= 1u << 2;
+    } else {
+        const uint64_t path_va = PAGING_USER_BASE;
+        const uint64_t data_va = PAGING_USER_BASE + 0x100;
+        const uint64_t stat_va = PAGING_USER_BASE + 0x200;
+        const uint64_t dir_va = PAGING_USER_BASE + 0x300;
+        const char path[] = "/IO2.TXT";
+        const char data[] = "syscall-io";
+        write_process_va(p, path_va, path, sizeof(path));
+        write_process_va(p, data_va, data, sizeof(data));
+
+        int64_t fd = (int64_t)syscall_dispatch(SYS_OPEN, path_va,
+                                               VFS_O_RDWR | VFS_O_CREAT | VFS_O_TRUNC, 0, 0, 0, 0);
+        if (fd < 3) fails |= 1u << 3;
+        if (syscall_dispatch(SYS_WRITE, (uint64_t)fd, data_va, sizeof(data) - 1, 0, 0, 0) != sizeof(data) - 1) {
+            fails |= 1u << 3;
+        }
+        if ((int64_t)syscall_dispatch(SYS_SEEK, (uint64_t)fd, 0, 0, 0, 0, 0) != 0) fails |= 1u << 3;
+        char rback[32];
+        memset(rback, 0, sizeof(rback));
+        if (syscall_dispatch(SYS_READ, (uint64_t)fd, data_va + 0x80, sizeof(data) - 1, 0, 0, 0) != sizeof(data) - 1) {
+            fails |= 1u << 3;
+        }
+        read_process_va(p, data_va + 0x80, rback, sizeof(data) - 1);
+        if (memcmp(rback, data, sizeof(data) - 1) != 0) fails |= 1u << 3;
+        if (syscall_dispatch(SYS_STAT, path_va, stat_va, 0, 0, 0, 0) != 0) {
+            fails |= 1u << 3;
+        } else {
+            zx_stat_t st;
+            read_process_va(p, stat_va, &st, sizeof(st));
+            if (st.size != sizeof(data) - 1) fails |= 1u << 3;
+        }
+        if ((int64_t)syscall_dispatch(SYS_CLOSE, (uint64_t)fd, 0, 0, 0, 0, 0) != 0) fails |= 1u << 4;
+        if ((int64_t)syscall_dispatch(SYS_CLOSE, (uint64_t)fd, 0, 0, 0, 0, 0) != ZX_ERR(ZX_EBADF)) fails |= 1u << 4;
+        if ((int64_t)syscall_dispatch(SYS_READ, (uint64_t)fd, data_va, 4, 0, 0, 0) != ZX_ERR(ZX_EBADF)) fails |= 1u << 4;
+        if ((int64_t)syscall_dispatch(SYS_OPEN, (uint64_t)(uintptr_t)&fails, 0, 0, 0, 0, 0) != ZX_ERR(ZX_EFAULT)) {
+            fails |= 1u << 4;
+        }
+        if ((int64_t)syscall_dispatch(SYS_OPEN, path_va, 0x80000000u, 0, 0, 0, 0) != ZX_ERR(ZX_EINVAL)) {
+            fails |= 1u << 4;
+        }
+
+        /* getdents on the root directory. */
+        const char root_path[] = "/";
+        write_process_va(p, path_va, root_path, sizeof(root_path));
+        int64_t dirfd = (int64_t)syscall_dispatch(SYS_OPEN, path_va, VFS_O_RDONLY, 0, 0, 0, 0);
+        if (dirfd < 3) {
+            fails |= 1u << 5;
+        } else {
+            int64_t n = (int64_t)syscall_dispatch(SYS_GETDENTS, (uint64_t)dirfd, dir_va,
+                                                 16 * sizeof(zx_dirent_t), 0, 0, 0);
+            if (n < (int64_t)sizeof(zx_dirent_t)) fails |= 1u << 5;
+            zx_dirent_t de;
+            read_process_va(p, dir_va, &de, sizeof(de));
+            if (de.name_len == 0 || de.name_len >= sizeof(de.name)) fails |= 1u << 5;
+            (void)syscall_dispatch(SYS_CLOSE, (uint64_t)dirfd, 0, 0, 0, 0, 0);
+        }
+
+        process_enter(process_kernel());
+        process_exit(p);
+    }
+
+    /* Re-mount persistence through the block device (same boot). */
+    if (vfs_mount(&gpt.parts[2].dev, "/mnt", "fat") != VFS_OK) {
+        fails |= 1u << 11;
+    } else {
+        f = NULL;
+        if (vfs_open_flags("/mnt/P.TXT", VFS_O_RDWR | VFS_O_CREAT | VFS_O_TRUNC, &f) != VFS_OK) {
+            fails |= 1u << 6;
+        } else {
+            size_t wrote = 0;
+            const char marker[] = "PERSIST-42";
+            if (vfs_write(f, marker, sizeof(marker) - 1, &wrote) != VFS_OK ||
+                wrote != sizeof(marker) - 1) fails |= 1u << 12;
+            vfs_close(f);
+        }
+        if (vfs_unmount("/mnt") != VFS_OK) fails |= 1u << 13;
+        if (vfs_mount(&gpt.parts[2].dev, "/mnt", "fat") != VFS_OK) {
+            fails |= 1u << 14;
+        } else {
+            char buf[16] = { 0 };
+            vfs_file_t *rf = NULL;
+            if (vfs_open("/mnt/P.TXT", &rf) != VFS_OK) {
+                fails |= 1u << 15;
+            } else {
+                size_t got = 0;
+                if (vfs_read(rf, buf, sizeof(buf), &got) != VFS_OK || got != 10 ||
+                    memcmp(buf, "PERSIST-42", 10) != 0) fails |= 1u << 15;
+                vfs_close(rf);
+            }
+            (void)vfs_unmount("/mnt");
+        }
+    }
+
+    (void)vfs_unmount("/");
+
+    char detail[180];
+    if (fails == 0) {
+        ksnprintf(detail, sizeof(detail),
+                  "fd table + open/read/write/seek/stat/close/getdents, truncate, extend, unmount-blocked, remount persistence");
+    } else {
+        ksnprintf(detail, sizeof(detail), "failure bitmask 0x%x", fails);
+    }
+    test_report(fails == 0, "file descriptors + file syscalls", detail);
+}
 static int cmd_selftest(int argc, char **argv)
 {
     (void)argc;
@@ -2710,6 +2884,7 @@ static int cmd_selftest(int argc, char **argv)
     test_storage();
     test_partition();
     test_fs();
+    test_file_io();
 
     int cpp_failures = cpp_selftest();
     char cpp_detail[64];

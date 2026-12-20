@@ -9,6 +9,8 @@
 #include "io.h"
 #include "string.h"
 #include "version.h"
+#include "vfs.h"
+#include "fd.h"
 
 extern void syscall_entry(void);
 
@@ -95,36 +97,259 @@ static uint64_t sys_exit(uint64_t status, uint64_t a2, uint64_t a3,
     thread_exit();
 }
 
+static uint64_t zx_error(int vfs_err)
+{
+    switch (vfs_err) {
+    case VFS_OK:        return 0;
+    case VFS_ENOENT:    return (uint64_t)ZX_ERR(ZX_ENOENT);
+    case VFS_ENOTDIR:   return (uint64_t)ZX_ERR(ZX_ENOTDIR);
+    case VFS_EMFILE:    return (uint64_t)ZX_ERR(ZX_EMFILE);
+    case VFS_EINVAL:    return (uint64_t)ZX_ERR(ZX_EINVAL);
+    case VFS_EIO:       return (uint64_t)ZX_ERR(ZX_EIO);
+    case VFS_ENOMEM:    return (uint64_t)ZX_ERR(ZX_ENOMEM);
+    case VFS_EBUSY:     return (uint64_t)ZX_ERR(ZX_EBUSY);
+    case VFS_ENOSPC:    return (uint64_t)ZX_ERR(ZX_ENOSPC);
+    case VFS_EFAULT:    return (uint64_t)ZX_ERR(ZX_EFAULT);
+    default:            return (uint64_t)ZX_ERR(ZX_ENOSYS);
+    }
+}
+
 static uint64_t sys_write(uint64_t fd, uint64_t buf, uint64_t len,
                           uint64_t a4, uint64_t a5, uint64_t a6)
 {
     (void)a4; (void)a5; (void)a6;
-    if (fd != 1) {
+    if (len > 4096) {
+        return (uint64_t)ZX_ERR(ZX_EINVAL);
+    }
+    if (fd == 1) {
+        if (len == 0) {
+            return 0;
+        }
+        char kbuf[128];
+        uint64_t done = 0;
+        while (done < len) {
+            size_t chunk = (size_t)(len - done);
+            if (chunk > sizeof(kbuf)) chunk = sizeof(kbuf);
+            if (!copy_from_user(kbuf, buf + done, chunk)) {
+                return done != 0 ? done : (uint64_t)ZX_ERR(ZX_EFAULT);
+            }
+            for (size_t i = 0; i < chunk; i++) {
+                con_putc(kbuf[i]);
+            }
+            done += chunk;
+        }
+        return done;
+    }
+
+    process_t *p = process_current();
+    vfs_file_t *f = fd_get(&p->fds, (uint32_t)fd);
+    if (f == NULL) {
+        return (uint64_t)ZX_ERR(ZX_EBADF);
+    }
+    if (len == 0) {
+        return 0;
+    }
+    char kbuf[256];
+    uint64_t done = 0;
+    while (done < len) {
+        size_t chunk = (size_t)(len - done);
+        if (chunk > sizeof(kbuf)) chunk = sizeof(kbuf);
+        if (!copy_from_user(kbuf, buf + done, chunk)) {
+            return done != 0 ? done : (uint64_t)ZX_ERR(ZX_EFAULT);
+        }
+        size_t wrote = 0;
+        int rc = vfs_write(f, kbuf, chunk, &wrote);
+        done += wrote;
+        if (rc != VFS_OK) {
+            return done != 0 ? done : zx_error(rc);
+        }
+        if (wrote < chunk) {
+            break;
+        }
+    }
+    return done;
+}
+
+static int copy_user_string(uint64_t ptr, char *dst, size_t cap)
+{
+    if (ptr == 0) {
+        return VFS_EFAULT;
+    }
+    for (size_t i = 0; i < cap; i++) {
+        if (!copy_from_user(&dst[i], ptr + i, 1)) {
+            return VFS_EFAULT;
+        }
+        if (dst[i] == 0) {
+            return VFS_OK;
+        }
+    }
+    return VFS_EINVAL;
+}
+
+static uint64_t sys_open(uint64_t path, uint64_t flags, uint64_t mode,
+                         uint64_t a4, uint64_t a5, uint64_t a6)
+{
+    (void)mode; (void)a4; (void)a5; (void)a6;
+    char kpath[VFS_PATH_MAX];
+    int rc = copy_user_string(path, kpath, sizeof(kpath));
+    if (rc != VFS_OK) {
+        return zx_error(rc);
+    }
+    vfs_file_t *file = NULL;
+    rc = vfs_open_flags(kpath, (uint32_t)flags, &file);
+    if (rc != VFS_OK) {
+        return zx_error(rc);
+    }
+    int fd = fd_alloc(&process_current()->fds, file);
+    if (fd < 0) {
+        vfs_close(file);
+        return zx_error(fd);
+    }
+    return (uint64_t)fd;
+}
+
+static uint64_t sys_read(uint64_t fd, uint64_t buf, uint64_t len,
+                         uint64_t a4, uint64_t a5, uint64_t a6)
+{
+    (void)a4; (void)a5; (void)a6;
+    vfs_file_t *f = fd_get(&process_current()->fds, (uint32_t)fd);
+    if (f == NULL) {
         return (uint64_t)ZX_ERR(ZX_EBADF);
     }
     if (len == 0) {
         return 0;
     }
     if (len > 4096) {
+        len = 4096;
+    }
+    char kbuf[256];
+    uint64_t total = 0;
+    while (total < len) {
+        size_t chunk = (size_t)(len - total);
+        if (chunk > sizeof(kbuf)) chunk = sizeof(kbuf);
+        size_t got = 0;
+        int rc = vfs_read(f, kbuf, chunk, &got);
+        if (rc != VFS_OK) {
+            return total != 0 ? total : zx_error(rc);
+        }
+        if (got == 0) {
+            break;
+        }
+        if (!copy_to_user(buf + total, kbuf, got)) {
+            return total != 0 ? total : (uint64_t)ZX_ERR(ZX_EFAULT);
+        }
+        total += got;
+        if (got < chunk) {
+            break;
+        }
+    }
+    return total;
+}
+
+static uint64_t sys_close(uint64_t fd, uint64_t a2, uint64_t a3,
+                          uint64_t a4, uint64_t a5, uint64_t a6)
+{
+    (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
+    int rc = fd_close(&process_current()->fds, (uint32_t)fd);
+    if (rc == VFS_EINVAL) {
+        return (uint64_t)ZX_ERR(ZX_EBADF); /* invalid or already closed */
+    }
+    return zx_error(rc);
+}
+
+static uint64_t sys_stat(uint64_t path, uint64_t stptr, uint64_t a3,
+                         uint64_t a4, uint64_t a5, uint64_t a6)
+{
+    (void)a3; (void)a4; (void)a5; (void)a6;
+    char kpath[VFS_PATH_MAX];
+    int rc = copy_user_string(path, kpath, sizeof(kpath));
+    if (rc != VFS_OK) {
+        return zx_error(rc);
+    }
+    vfs_stat_t st;
+    rc = vfs_stat(kpath, &st);
+    if (rc != VFS_OK) {
+        return zx_error(rc);
+    }
+    zx_stat_t out;
+    memset(&out, 0, sizeof(out));
+    out.size = st.size;
+    out.ino = st.ino;
+    out.mode = st.mode;
+    if (!copy_to_user(stptr, &out, sizeof(out))) {
+        return (uint64_t)ZX_ERR(ZX_EFAULT);
+    }
+    return 0;
+}
+
+static uint64_t sys_seek(uint64_t fd, uint64_t offset, uint64_t whence,
+                         uint64_t a4, uint64_t a5, uint64_t a6)
+{
+    (void)a4; (void)a5; (void)a6;
+    vfs_file_t *f = fd_get(&process_current()->fds, (uint32_t)fd);
+    if (f == NULL) {
+        return (uint64_t)ZX_ERR(ZX_EBADF);
+    }
+    uint64_t base;
+    switch (whence) {
+    case 0: base = 0; break;
+    case 1: base = f->pos; break;
+    case 2: base = f->dentry->inode->size; break;
+    default: return (uint64_t)ZX_ERR(ZX_EINVAL);
+    }
+    int64_t target;
+    if (__builtin_add_overflow((int64_t)base, (int64_t)offset, &target) ||
+        target < 0 || (uint64_t)target > f->dentry->inode->size) {
         return (uint64_t)ZX_ERR(ZX_EINVAL);
     }
+    int rc = vfs_seek(f, (uint64_t)target);
+    return rc == VFS_OK ? (uint64_t)target : zx_error(rc);
+}
 
-    char kbuf[128];
-    uint64_t done = 0;
-    while (done < len) {
-        size_t chunk = (size_t)(len - done);
-        if (chunk > sizeof(kbuf)) {
-            chunk = sizeof(kbuf);
-        }
-        if (!copy_from_user(kbuf, buf + done, chunk)) {
-            return done != 0 ? done : (uint64_t)ZX_ERR(ZX_EFAULT);
-        }
-        for (size_t i = 0; i < chunk; i++) {
-            con_putc(kbuf[i]);
-        }
-        done += chunk;
+static uint64_t sys_getdents(uint64_t fd, uint64_t buf, uint64_t len,
+                             uint64_t a4, uint64_t a5, uint64_t a6)
+{
+    (void)a4; (void)a5; (void)a6;
+    vfs_file_t *f = fd_get(&process_current()->fds, (uint32_t)fd);
+    if (f == NULL) {
+        return (uint64_t)ZX_ERR(ZX_EBADF);
     }
-    return done;
+    uint64_t max = len / sizeof(zx_dirent_t);
+    if (max == 0) {
+        return (uint64_t)ZX_ERR(ZX_EINVAL);
+    }
+    if (max > 16) {
+        max = 16;
+    }
+    uint32_t index = (uint32_t)f->pos;
+    uint64_t written = 0;
+    for (uint64_t i = 0; i < max; i++) {
+        char name[VFS_NAME_MAX];
+        uint32_t mode = 0;
+        uint64_t ino = 0;
+        int rc = vfs_readdir_file(f, index, name, sizeof(name), &mode, &ino);
+        if (rc == VFS_ENOENT) {
+            break;
+        }
+        if (rc != VFS_OK) {
+            return written != 0 ? written : zx_error(rc);
+        }
+        zx_dirent_t de;
+        memset(&de, 0, sizeof(de));
+        de.ino = ino;
+        de.mode = mode;
+        size_t nl = strlen(name);
+        if (nl > sizeof(de.name) - 1) nl = sizeof(de.name) - 1;
+        memcpy(de.name, name, nl);
+        de.name_len = (uint32_t)nl;
+        if (!copy_to_user(buf + written, &de, sizeof(de))) {
+            return written != 0 ? written : (uint64_t)ZX_ERR(ZX_EFAULT);
+        }
+        written += sizeof(de);
+        index++;
+    }
+    f->pos = index;
+    return written;
 }
 
 static uint64_t sys_info(uint64_t field, uint64_t a2, uint64_t a3,
@@ -209,4 +434,10 @@ void syscall_init(void)
     syscall_register(SYS_INFO,   "info",   sys_info);
     syscall_register(SYS_YIELD,  "yield",  sys_yield);
     syscall_register(SYS_SLEEP,  "sleep",  sys_sleep);
+    syscall_register(SYS_OPEN,   "open",   sys_open);
+    syscall_register(SYS_READ,   "read",   sys_read);
+    syscall_register(SYS_CLOSE,  "close",  sys_close);
+    syscall_register(SYS_STAT,   "stat",   sys_stat);
+    syscall_register(SYS_SEEK,   "seek",   sys_seek);
+    syscall_register(SYS_GETDENTS, "getdents", sys_getdents);
 }

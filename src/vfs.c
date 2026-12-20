@@ -317,27 +317,118 @@ int vfs_stat(const char *path, vfs_stat_t *out)
     return VFS_OK;
 }
 
-int vfs_open(const char *path, vfs_file_t **out)
+int vfs_open_flags(const char *path, uint32_t flags, vfs_file_t **out)
 {
+    if (out == NULL || path == NULL) {
+        return VFS_EINVAL;
+    }
+    const uint32_t access = flags & 3u;
+    if (access == 3u || (flags & ~(3u | VFS_O_CREAT | VFS_O_TRUNC)) != 0) {
+        return VFS_EINVAL;
+    }
+
     vfs_dentry_t *d = NULL;
     int rc = vfs_resolve(path, &d);
+    if (rc == VFS_ENOENT && (flags & VFS_O_CREAT)) {
+        rc = vfs_create(path, VFS_MODE_FILE);
+        if (rc != VFS_OK) {
+            return rc;
+        }
+        rc = vfs_resolve(path, &d);
+    }
     if (rc != VFS_OK) {
         return rc;
     }
-    if (d->inode->mode & VFS_MODE_DIR) {
+
+    const bool is_dir = (d->inode->mode & VFS_MODE_DIR) != 0;
+    if (is_dir && (access != VFS_O_RDONLY || (flags & (VFS_O_CREAT | VFS_O_TRUNC)))) {
         return VFS_EINVAL;
     }
+    if (!is_dir && (flags & VFS_O_TRUNC)) {
+        if (d->inode->sb->ops->truncate == NULL) {
+            return VFS_ENOSYS;
+        }
+        rc = d->inode->sb->ops->truncate(d->inode->sb, d->inode, 0);
+        if (rc != VFS_OK) {
+            return rc;
+        }
+    }
+
     for (uint32_t i = 0; i < VFS_MAX_FILES; i++) {
         if (!g_files[i].used) {
             g_files[i].used = true;
             g_files[i].dentry = d;
             g_files[i].pos = 0;
-            g_files[i].flags = 0;
+            g_files[i].flags = flags;
+            g_files[i].refs = 1;
             *out = &g_files[i];
             return VFS_OK;
         }
     }
     return VFS_EMFILE;
+}
+
+int vfs_open(const char *path, vfs_file_t **out)
+{
+    return vfs_open_flags(path, VFS_O_RDONLY, out);
+}
+
+static const char *last_slash(const char *s)
+{
+    const char *last = NULL;
+    for (; *s; s++) {
+        if (*s == '/') {
+            last = s;
+        }
+    }
+    return last;
+}
+
+int vfs_create(const char *path, uint32_t mode)
+{
+    if (path == NULL || path[0] != '/') {
+        return VFS_EINVAL;
+    }
+    const char *slash = last_slash(path);
+    if (slash == NULL || slash[1] == '\0' || strlen(slash + 1) >= VFS_NAME_MAX) {
+        return VFS_EINVAL;
+    }
+    char parent[VFS_PATH_MAX];
+    const size_t plen = (size_t)(slash - path);
+    if (plen == 0) {
+        strcpy(parent, "/");
+    } else {
+        if (plen >= VFS_PATH_MAX) {
+            return VFS_EINVAL;
+        }
+        memcpy(parent, path, plen);
+        parent[plen] = '\0';
+    }
+
+    vfs_dentry_t *dir = NULL;
+    int rc = vfs_resolve(parent, &dir);
+    if (rc != VFS_OK) {
+        return rc;
+    }
+    if ((dir->inode->mode & VFS_MODE_DIR) == 0) {
+        return VFS_ENOTDIR;
+    }
+    if (dir->inode->sb->ops->create == NULL) {
+        return VFS_ENOSYS;
+    }
+    vfs_inode_t *inode = NULL;
+    rc = dir->inode->sb->ops->create(dir->inode->sb, dir->inode, slash + 1, mode, &inode);
+    if (rc != VFS_OK) {
+        return rc;
+    }
+    vfs_dentry_t *d = (vfs_dentry_t *)kzalloc(sizeof(vfs_dentry_t));
+    if (d == NULL) {
+        return VFS_ENOMEM;
+    }
+    strncpy(d->name, slash + 1, VFS_NAME_MAX - 1);
+    d->inode = inode;
+    dentry_link(dir, d);
+    return VFS_OK;
 }
 
 int vfs_read(vfs_file_t *file, void *buf, size_t len, size_t *done)
@@ -346,7 +437,27 @@ int vfs_read(vfs_file_t *file, void *buf, size_t len, size_t *done)
         return VFS_EINVAL;
     }
     vfs_inode_t *inode = file->dentry->inode;
+    if ((file->flags & 3u) == VFS_O_WRONLY) {
+        return VFS_EINVAL;
+    }
     int rc = inode->sb->ops->read(inode->sb, inode, file->pos, buf, len, done);
+    if (rc == VFS_OK) {
+        file->pos += *done;
+    }
+    return rc;
+}
+
+int vfs_write(vfs_file_t *file, const void *buf, size_t len, size_t *done)
+{
+    if (file == NULL || !file->used || buf == NULL || done == NULL) {
+        return VFS_EINVAL;
+    }
+    vfs_inode_t *inode = file->dentry->inode;
+    if ((inode->mode & VFS_MODE_DIR) != 0 || (file->flags & 3u) == VFS_O_RDONLY ||
+        inode->sb->ops->write == NULL) {
+        return VFS_EINVAL;
+    }
+    int rc = inode->sb->ops->write(inode->sb, inode, file->pos, buf, len, done);
     if (rc == VFS_OK) {
         file->pos += *done;
     }
@@ -367,10 +478,36 @@ int vfs_seek(vfs_file_t *file, uint64_t pos)
 
 void vfs_close(vfs_file_t *file)
 {
-    if (file != NULL) {
+    if (file == NULL) {
+        return;
+    }
+    if (file->refs > 0) {
+        file->refs--;
+    }
+    if (file->refs == 0) {
         file->used = false;
         file->dentry = NULL;
     }
+}
+
+void vfs_file_ref(vfs_file_t *file)
+{
+    if (file != NULL) {
+        file->refs++;
+    }
+}
+
+int vfs_readdir_file(vfs_file_t *file, uint32_t index, char *name, size_t name_len,
+                     uint32_t *mode, uint64_t *ino)
+{
+    if (file == NULL || !file->used || file->dentry == NULL) {
+        return VFS_EINVAL;
+    }
+    vfs_inode_t *inode = file->dentry->inode;
+    if ((inode->mode & VFS_MODE_DIR) == 0) {
+        return VFS_ENOTDIR;
+    }
+    return inode->sb->ops->readdir(inode->sb, inode, index, name, name_len, mode, ino);
 }
 
 int vfs_readdir(const char *path, uint32_t index, char *name, size_t name_len,

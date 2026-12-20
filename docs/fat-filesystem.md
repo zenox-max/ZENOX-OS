@@ -141,6 +141,21 @@ the guarantee is weaker: the writes are submitted in this order, yet the host
 or device may persist them out of order. `block` reports per-device flush
 support, and the `init` persistence test relies on a clean shutdown.
 
+### Directories (M5 stage 4.2)
+
+- `mkdir` allocates and zeroes one cluster, writes `.` (self) and `..`
+  (parent; cluster 0 when the parent is the FAT12/16 fixed root), then writes
+  the parent entry. Order: child contents -> flush -> parent entry -> flush.
+- Cluster-backed directories grow on demand: when no free slot exists, one
+  cluster is zeroed, flushed, linked into the chain, and flushed again.
+- The FAT12/16 fixed root directory cannot grow; a full root returns
+  `ENOSPC`. FAT32's root is a normal chain and does grow.
+- Creation accepts 8.3 names only. Duplicate names are rejected
+  (case-insensitive).
+- A failed creation releases the new directory cluster. A directory extension
+  performed before a later failure stays linked (an empty cluster); this is
+  documented, not silently reclaimed.
+
 ### Crash consistency
 
 There is no journal, and a flush is a barrier, not a transaction. An

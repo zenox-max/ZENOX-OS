@@ -34,7 +34,10 @@ byte read from removable media is untrusted.
   buffers (`src/uaccess.c`).
 - An init ring-3 process exercises the path; same-image reboot persistence is
   verified by `tools/test_persistence.py`.
-- Verified 22/22 boot checks and 35/35 self-tests across six configurations.
+- Directories (M5 stage 4.2): `mkdir` with `.`/`..`, cluster-backed
+  directories grow by one cluster when full, the FAT12/16 fixed root returns
+  ENOSPC, and creation is ordered child-contents -> flush -> parent entry.
+- Verified 22/22 boot checks and 37/37 self-tests across six configurations.
 
 ## Engineering responsibilities
 

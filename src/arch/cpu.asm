@@ -46,6 +46,25 @@ cpuid_leaf:
     pop rbx
     ret
 
-; Stack probe stub: the firmware stack is already committed, so just return.
+; Stack probe for large frames: touch each page the frame will span so the
+; unmapped guard page is hit instead of being skipped (stack-clash protection).
+; Windows x64 ABI: RAX = frame size, RSP points at the return address.
+; R11 is volatile scratch; RSP is left unchanged.
 __chkstk:
+    push r11
+    push rax
+    mov r11, rsp
+    add r11, 16              ; entry RSP (RAX must stay intact for the caller)
+.probe:
+    cmp rax, 0x1000
+    jb .last
+    sub r11, 0x1000
+    test dword [r11], 0
+    sub rax, 0x1000
+    jmp .probe
+.last:
+    sub r11, rax
+    test dword [r11], 0
+    pop rax
+    pop r11
     ret

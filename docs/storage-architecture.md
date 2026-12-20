@@ -112,6 +112,12 @@ rejected requests separately (`block_requests`, `block_bytes`, `block_errors`,
 `block_rejected`). The `block` shell command prints the registered devices,
 the virtio-blk state and these counters; `pci` lists PCI devices and BARs.
 
+## Filesystems above the block layer
+
+Partitions, the VFS and FAT sit above this layer; see
+`docs/partition-management.md`, `docs/vfs-architecture.md` and
+`docs/fat-filesystem.md`. Drivers never see file or directory structures.
+
 ## Concurrency model
 
 - The block layer assumes requests are serialized by the caller; it is not

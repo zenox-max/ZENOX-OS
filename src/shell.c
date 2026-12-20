@@ -3195,6 +3195,196 @@ static void test_flush(void)
     }
     test_report(fails == 0, "block flush + write ordering", detail);
 }
+static void test_mkdir(void)
+{
+    unsigned fails = 0;
+    partition_table_t gpt;
+    vfs_stat_t st;
+    vfs_file_t *f = NULL;
+    char path[64];
+
+    if (partition_scan(block_get(1), &gpt) != PART_OK || gpt.count < 3) {
+        test_report(false, "directories (mkdir + extension)", "GPT fixture unusable");
+        return;
+    }
+    if (vfs_mount_count() == 0 && vfs_mount(&gpt.parts[1].dev, "/", "fat") != VFS_OK) {
+        test_report(false, "directories (mkdir + extension)", "cannot mount FAT16 root");
+        return;
+    }
+
+    /* Create, nest, resolve. */
+    if (vfs_mkdir("/NEWDIR", VFS_MODE_DIR) != VFS_OK) fails |= 1u << 0;
+    if (vfs_mkdir("/NEWDIR/SUB1", VFS_MODE_DIR) != VFS_OK) fails |= 1u << 0;
+    if (vfs_mkdir("/NEWDIR/SUB1/SUB2", VFS_MODE_DIR) != VFS_OK) fails |= 1u << 0;
+    if (vfs_stat("/NEWDIR", &st) != VFS_OK || (st.mode & VFS_MODE_DIR) == 0) fails |= 1u << 1;
+    if (vfs_stat("/NEWDIR/SUB1/SUB2", &st) != VFS_OK) fails |= 1u << 1;
+
+    /* A file inside the nested directory. */
+    if (vfs_open_flags("/NEWDIR/SUB1/SUB2/IN.TXT", VFS_O_RDWR | VFS_O_CREAT | VFS_O_TRUNC, &f) != VFS_OK) {
+        fails |= 1u << 2;
+    } else {
+        size_t wrote = 0;
+        size_t got = 0;
+        char rb[16] = { 0 };
+        if (vfs_write(f, "nested", 6, &wrote) != VFS_OK) fails |= 1u << 2;
+        if (vfs_seek(f, 0) != VFS_OK) fails |= 1u << 2;
+        if (vfs_read(f, rb, sizeof(rb), &got) != VFS_OK || got != 6 || memcmp(rb, "nested", 6) != 0) {
+            fails |= 1u << 2;
+        }
+        vfs_close(f);
+    }
+
+    /* Enumeration sees the new entry. */
+    bool saw_sub = false;
+    for (uint32_t i = 0; i < 64; i++) {
+        char name[VFS_NAME_MAX];
+        uint32_t mode = 0;
+        uint64_t ino = 0;
+        if (vfs_readdir("/NEWDIR", i, name, sizeof(name), &mode, &ino) != VFS_OK) break;
+        if (strcasecmp(name, "SUB1") == 0) saw_sub = true;
+    }
+    if (!saw_sub) fails |= 1u << 3;
+
+
+    /* Duplicates, invalid targets, invalid paths. */
+    if (vfs_mkdir("/NEWDIR", VFS_MODE_DIR) != VFS_EEXIST) fails |= 1u << 4;
+    if (vfs_mkdir("/HELLO.TXT", VFS_MODE_DIR) != VFS_EEXIST) fails |= 1u << 4;
+    if (vfs_mkdir("/HELLO.TXT/X", VFS_MODE_DIR) != VFS_ENOTDIR) fails |= 1u << 4;
+    if (vfs_mkdir("relative", VFS_MODE_DIR) != VFS_EINVAL) fails |= 1u << 4;
+    if (vfs_mkdir("/NO/SUCH/PARENT", VFS_MODE_DIR) != VFS_ENOENT) fails |= 1u << 4;
+    if (vfs_mkdir("/A_VERY_LONG_DIRECTORY_NAME", VFS_MODE_DIR) != VFS_ENOSYS) fails |= 1u << 4;
+
+    /* Extension: a fresh cluster-backed directory has 14 usable entries. */
+    if (vfs_mkdir("/EXT", VFS_MODE_DIR) != VFS_OK) fails |= 1u << 5;
+    for (uint32_t i = 0; i < 20; i++) {
+        ksnprintf(path, sizeof(path), "/EXT/F%02u.TXT", (unsigned)i);
+        f = NULL;
+        if (vfs_open_flags(path, VFS_O_RDWR | VFS_O_CREAT | VFS_O_TRUNC, &f) != VFS_OK) {
+            fails |= 1u << 5;
+            continue;
+        }
+        size_t wrote = 0;
+        if (vfs_write(f, &i, sizeof(i), &wrote) != VFS_OK) fails |= 1u << 5;
+        vfs_close(f);
+    }
+    for (uint32_t i = 0; i < 20; i++) {
+        ksnprintf(path, sizeof(path), "/EXT/F%02u.TXT", (unsigned)i);
+        f = NULL;
+        if (vfs_open(path, &f) != VFS_OK) {
+            fails |= 1u << 6;
+            continue;
+        }
+        uint32_t val = 0xFFFFFFFFu;
+        size_t got = 0;
+        if (vfs_read(f, &val, sizeof(val), &got) != VFS_OK || got != sizeof(val) || val != i) {
+            fails |= 1u << 6;
+        }
+        vfs_close(f);
+    }
+
+
+    /* FAT32 root directory extension (the root is cluster-backed). */
+    if (vfs_mount(&gpt.parts[2].dev, "/mnt", "fat") != VFS_OK) {
+        fails |= 1u << 7;
+    } else {
+        for (uint32_t i = 0; i < 20; i++) {
+            ksnprintf(path, sizeof(path), "/mnt/R%02u.TXT", (unsigned)i);
+            f = NULL;
+            if (vfs_open_flags(path, VFS_O_RDWR | VFS_O_CREAT | VFS_O_TRUNC, &f) != VFS_OK) {
+                fails |= 1u << 7;
+                continue;
+            }
+            vfs_close(f);
+        }
+        for (uint32_t i = 0; i < 20; i++) {
+            ksnprintf(path, sizeof(path), "/mnt/R%02u.TXT", (unsigned)i);
+            if (vfs_stat(path, &st) != VFS_OK) fails |= 1u << 7;
+        }
+        (void)vfs_unmount("/mnt");
+    }
+
+
+    /* Small FAT12 fixture: 16-entry fixed root + cluster exhaustion. */
+    if (block_get(3) == NULL) {
+        fails |= 1u << 8;
+    } else {
+        partition_t view;
+        partition_view_init(&view, block_get(3), 14ull * FIXTURE_CASE_SECTORS, FIXTURE_CASE_SECTORS);
+        if (vfs_mount(&view.dev, "/small", "fat") != VFS_OK) {
+            fails |= 1u << 8;
+        } else {
+            if (vfs_mkdir("/small/SUB", VFS_MODE_DIR) != VFS_OK) fails |= 1u << 8;
+
+            /* Exhaust the data area first (the root still has free slots),
+             * then mkdir in a subdirectory must fail and leave nothing. */
+            static uint8_t pattern[4096];
+            memset(pattern, 0x66, sizeof(pattern));
+            f = NULL;
+            if (vfs_open_flags("/small/FILL.BIN", VFS_O_RDWR | VFS_O_CREAT | VFS_O_TRUNC, &f) == VFS_OK) {
+                /* One sector at a time: the final failed write allocates
+                 * nothing, so the filesystem is genuinely full afterwards. */
+                size_t wrote = 0;
+                int rc = VFS_OK;
+                uint64_t total = 0;
+                while (total < 512u * 1024u) {
+                    rc = vfs_write(f, pattern, 512, &wrote);
+                    total += wrote;
+                    if (rc != VFS_OK) break;
+                }
+                vfs_close(f);
+                if (rc != VFS_ENOSPC || wrote != 0) fails |= 1u << 10;
+            } else {
+                fails |= 1u << 10;
+            }
+            if (vfs_mkdir("/small/SUB/D1", VFS_MODE_DIR) != VFS_ENOSPC) fails |= 1u << 11;
+            if (vfs_stat("/small/SUB/D1", &st) != VFS_ENOENT) fails |= 1u << 11;
+
+            /* Free the filler: the same mkdir must now succeed. */
+            f = NULL;
+            if (vfs_open_flags("/small/FILL.BIN", VFS_O_WRONLY | VFS_O_TRUNC, &f) == VFS_OK) {
+                vfs_close(f);
+            } else {
+                fails |= 1u << 12;
+            }
+            if (vfs_mkdir("/small/SUB/D1", VFS_MODE_DIR) != VFS_OK) fails |= 1u << 12;
+
+            /* Now fill the fixed root: it must refuse to grow. */
+            for (int i = 0; i < 4; i++) {
+                ksnprintf(path, sizeof(path), "/small/A%d.TXT", i);
+                f = NULL;
+                if (vfs_open_flags(path, VFS_O_RDWR | VFS_O_CREAT | VFS_O_TRUNC, &f) == VFS_OK) {
+                    vfs_close(f);
+                }
+            }
+            if (vfs_mkdir("/small/TOOMANY", VFS_MODE_DIR) != VFS_ENOSPC) fails |= 1u << 9;
+            if (vfs_stat("/small/SUB", &st) != VFS_OK) fails |= 1u << 9;
+            if (vfs_stat("/small/F00.TXT", &st) != VFS_OK) fails |= 1u << 9;
+            if (vfs_stat("/small/TOOMANY", &st) != VFS_ENOENT) fails |= 1u << 9;
+            (void)vfs_unmount("/small");
+        }
+    }
+
+    /* Durability ordering: a mkdir ends with a flush when supported. */
+    if (block_supports_flush(&gpt.parts[1].dev)) {
+        const uint64_t before = gpt.parts[1].dev.flush_count;
+        if (vfs_mkdir("/FLUSHCHK", VFS_MODE_DIR) == VFS_OK) {
+            if (gpt.parts[1].dev.flush_count <= before || !gpt.parts[1].dev.last_was_flush) {
+                fails |= 1u << 13;
+            }
+        } else {
+            fails |= 1u << 13;
+        }
+    }
+
+    char detail[190];
+    if (fails == 0) {
+        ksnprintf(detail, sizeof(detail),
+                  "mkdir + nested resolve, enumeration, duplicates rejected, FAT16/FAT32 extension verified, fixed-root + cluster ENOSPC with rollback and reuse, flush ordered");
+    } else {
+        ksnprintf(detail, sizeof(detail), "failure bitmask 0x%x", fails);
+    }
+    test_report(fails == 0, "directories (mkdir + extension)", detail);
+}
 static int cmd_selftest(int argc, char **argv)
 {
     (void)argc;
@@ -3242,6 +3432,7 @@ static int cmd_selftest(int argc, char **argv)
     test_file_io();
     test_file_lifecycle();
     test_flush();
+    test_mkdir();
 
     int cpp_failures = cpp_selftest();
     char cpp_detail[64];

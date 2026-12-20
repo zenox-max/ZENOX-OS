@@ -77,6 +77,9 @@ call each other; everything goes through the VFS.
 - `vfs_open(path, &file)`: directories are rejected; up to 8 open files.
 - `vfs_read`, `vfs_seek`, `vfs_close`.
 - `vfs_readdir(path, index, ...)`: directory traversal by index.
+- `vfs_mkdir(path, mode)`: creates a directory through the parent's `mkdir`
+  operation. Existing paths return `VFS_EEXIST`, file parents `VFS_ENOTDIR`,
+  relative paths `VFS_EINVAL` and missing parents `VFS_ENOENT`.
 
 Error codes: `VFS_OK`, `VFS_ENOENT`, `VFS_ENOTDIR`, `VFS_EMFILE`,
 `VFS_EINVAL`, `VFS_EIO`, `VFS_ENOMEM`, `VFS_EBUSY`, `VFS_ENOTEMPTY`,

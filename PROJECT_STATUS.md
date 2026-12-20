@@ -18,7 +18,7 @@ Last updated: 2026-12-20
 - **M2 - paging and memory protection**: complete.
 - **M3 - platform and interrupt-controller modernization**: complete.
 - **M4 - execution model**: **complete** (kernel threads, preemptive scheduler, processes and address spaces, syscalls and privilege infrastructure, ELF loading and ring-3 user mode, Stage 6 verification).
-- **M5 - storage**: **Stage 4.1 complete** (flush durability and FAT write ordering); **Stage 3 complete** (block layer + virtio-blk, partitions, VFS, FAT12/16/32 read/write, file descriptors, file syscalls, init process and same-image reboot persistence); later stages awaiting authorization.
+- **M5 - storage**: **Stage 4.2 complete** (mkdir + directory extension); **Stage 4.1 complete** (flush durability and FAT write ordering); **Stage 3 complete** (block layer + virtio-blk, partitions, VFS, FAT12/16/32 read/write, file descriptors, file syscalls, init process and same-image reboot persistence); later stages awaiting authorization.
 
 ## M3 summary
 
@@ -149,10 +149,23 @@ Last updated: 2026-12-20
   disables the device (run last by design).
 - `tools/test_persistence.py` passes again on the same disk image.
 
+## M5 Stage 4.2 summary
+
+- **Directory creation** (`fat_mkdir` + `vfs_mkdir` + `SYS_MKDIR = 12`): a
+  cluster-backed directory with `.`/`..`, parent entry written last, flushed in
+  order; duplicates, file parents, relative and missing paths rejected.
+- **Directory extension**: a full cluster-backed directory gains one zeroed,
+  flushed, linked cluster; the FAT12/16 fixed root returns `ENOSPC`.
+- **Durability**: child contents are flushed before the parent entry, and the
+  extension is flushed before it is linked into the chain (Stage 4.1 policy).
+- **Tests**: mkdir/nested resolve, enumeration, duplicates, FAT16 subdirectory
+  and FAT32 root extension, fixed-root ENOSPC, cluster ENOSPC with rollback and
+  reuse, flush ordering; init also persists `/ZDATA` across the reboot test.
+
 ## Build status
 
 - `.\build.ps1` - **passing**. Produces
-  `build/esp/EFI/BOOT/BOOTX64.EFI` (181,248 bytes, PE32+, EFI application,
+  `build/esp/EFI/BOOT/BOOTX64.EFI` (187,392 bytes, PE32+, EFI application,
   entry `efi_entry`), `build/user/hello.elf` (13,040 bytes),
   `build/user/init.elf` (9,112 bytes) and `build/zenox.iso` (8,624,128 bytes).
 - Toolchain: Clang 23.1.7, NASM 3.02, lld-link 23.1.7, QEMU 11.2.0, Python 3.15.
@@ -161,14 +174,14 @@ Last updated: 2026-12-20
 
 | Configuration | Result |
 |---|---|
-| ESP, 256 MiB | **22/22 boot checks**, 36/36 self-tests |
-| ISO, 256 MiB | **22/22 boot checks**, 36/36 self-tests |
-| ESP, 2048 MiB | **22/22 boot checks**, 36/36 self-tests |
-| ESP, 5120 MiB (RAM above 4 GiB) | **22/22 boot checks**, 36/36 self-tests |
-| ESP, `-smp 2` | **22/22 boot checks**, 36/36 self-tests |
-| ESP, `-cpu max` | **22/22 boot checks**, 36/36 self-tests |
+| ESP, 256 MiB | **22/22 boot checks**, 37/37 self-tests |
+| ISO, 256 MiB | **22/22 boot checks**, 37/37 self-tests |
+| ESP, 2048 MiB | **22/22 boot checks**, 37/37 self-tests |
+| ESP, 5120 MiB (RAM above 4 GiB) | **22/22 boot checks**, 37/37 self-tests |
+| ESP, `-smp 2` | **22/22 boot checks**, 37/37 self-tests |
+| ESP, `-cpu max` | **22/22 boot checks**, 37/37 self-tests |
 
-The 36 kernel self-test suites include strings, framebuffer, PMM, heap
+The 37 kernel self-test suites include strings, framebuffer, PMM, heap
 (slab/large/aligned/free/reuse/double-free), IDT (256 gates), timer rate
 accuracy (APIC vs PIT), RTC, CPUID/TSC, COM1/i8042, paging, protection and
 fault recovery, ACPI, APIC + vector registry, SMP topology, kernel threads,
@@ -178,7 +191,7 @@ ELF64 loader + validation, ring-3 user mode + process lifecycle, simultaneous
 user processes, syscall fuzzing, privilege/return-context validation, process
 lifecycle stress, concurrency soak, block storage + virtio-blk, partition tables (GPT/MBR), VFS + FAT12/16/32,
 file descriptors + file syscalls, file lifecycle + ENOSPC + fd limits, block flush +
-write ordering, and the C++ runtime.
+write ordering, directories (mkdir + extension), and the C++ runtime.
 
 ## Verified limitations
 
@@ -291,6 +304,16 @@ panic path de-duplicated on serial.
 - The persistence assertion compared 9 bytes against a 10-byte marker (test
   bug; the filesystem write and remount read-back were correct).
 
+**M5 stage 4.2**:
+
+- `__chkstk` was a no-op, so a large stack frame could skip over the guard page
+  and silently corrupt memory below it (stack-clash). It now probes every page
+  the frame spans. The first fix clobbered RAX, which the Windows ABI requires
+  the probe to preserve; corrected.
+- Test bugs in the small-FAT12 block: the filler was created after the root was
+  already full; the ENOSPC rollback frees clusters so a later mkdir can succeed;
+  and the expected root-full failures were treated as errors.
+
 ## Other known limitations
 
 - Identity-mapped kernel only; no per-process address spaces, user mode or
@@ -327,26 +350,23 @@ validation, process lifecycle stress, concurrency soak), fixed test and user
 program defects, and produced the release audit. Full evidence is in
 `docs/stage6-verification.md`.
 
-## M5 Stage 4 - proposed, awaiting authorization
+## M5 Stage 4.3 - proposed, awaiting authorization
 
-M5's stated exit criteria are now met (a user program reads and writes files
-through syscalls and the data survives a clean reboot). Proposed Stage 4
-hardens and completes the storage stack:
+Stages 4.1 (flush/ordering) and 4.2 (mkdir/extension) are complete. Proposed
+Stage 4.3:
 
-1. **Durability**: negotiate `VIRTIO_BLK_F_FLUSH` and implement flush/barrier
-   in the block layer and FAT metadata updates.
-2. **Filesystem completeness**: long-name creation, `mkdir`, `unlink`,
-   `rename`, arbitrary truncate, directory extension.
-3. **Crash testing**: power-cut the guest mid-write and verify the documented
-   recovery limits (leak detection, fsck-style validation) rather than
-   claiming journaled consistency.
-4. **AHCI driver** as a second block backend to prove the block-layer
-   interface, on the same regression matrix.
-5. **User shell**: a ring-3 shell over the file syscalls, kept beside the
-   kernel shell.
+1. **Removal and renaming**: `unlink`, `rmdir`, `rename` (with cluster release
+   and directory-entry reuse).
+2. **Long-name creation** and arbitrary truncation.
+3. **Crash testing**: power-cut the guest mid-write and validate the
+   documented recovery limits (leak detection, fsck-style checks); never claim
+   journaled consistency.
+4. **AHCI driver** as a second block backend on the same matrix.
+5. **Ring-3 user shell** over the file syscalls, beside the kernel shell.
 
-Exit criteria: durable, validated file operations across a power cut within
-the documented limits, and two independent block drivers.
+Exit criteria: the storage stack supports create/write/mkdir/remove/rename
+with validated durability limits, two independent block drivers, and a user
+shell.
 
 ## Dependencies
 

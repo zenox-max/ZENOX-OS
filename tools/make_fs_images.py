@@ -17,7 +17,7 @@ import zlib
 
 SECTOR = 512
 CASE_SECTORS = 128
-CASE_COUNT = 14
+CASE_COUNT = 15
 
 GPT_TYPE_BASIC_DATA = bytes.fromhex("a2a0d0ebe5b9334487c068b6b72699c7")
 GPT_TYPE_DISK = bytes.fromhex("e75f68d2dd3d4d49898b2a1c2a1f9c1b")  # arbitrary deterministic
@@ -69,7 +69,7 @@ def reconstruct_short(raw):
 
 
 class FatImage:
-    def __init__(self, fat_type, total_sectors, spc=1):
+    def __init__(self, fat_type, total_sectors, spc=1, root_entries=None):
         self.type = fat_type
         self.bps = SECTOR
         self.spc = spc
@@ -77,6 +77,8 @@ class FatImage:
         self.reserved = 1
         self.num_fats = 2
         self.root_entries = 512 if fat_type != 32 else 0
+        if root_entries is not None:
+            self.root_entries = root_entries
         self.total = total_sectors
         self.root_dir_sectors = (self.root_entries * 32 + SECTOR - 1) // SECTOR
         bits = 12 if fat_type == 12 else (16 if fat_type == 16 else 32)
@@ -457,6 +459,12 @@ def write_vectors(path):
     g = bytearray(open(tmp, "rb").read())
     g[1 * SECTOR + 16] ^= 0xFF
     put(12, g)
+
+    # 14: small FAT12 with a 16-entry fixed root, already mostly full
+    f = FatImage(12, 128, root_entries=16)
+    for i in range(12):
+        f.add_file("/F%02d.TXT" % i, b"a")
+    put(14, f.save())
 
     # 13: primary and backup GPT disagree
     write_gpt_disk(tmp, [(40, 60, "p", b"\x00" * 512)], CASE_SECTORS)

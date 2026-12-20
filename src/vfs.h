@@ -26,6 +26,7 @@ extern "C" {
 #define VFS_ENOSYS     (-9)
 #define VFS_ENOSPC     (-10)
 #define VFS_EFAULT     (-11)
+#define VFS_EEXIST     (-12)
 
 #define VFS_MODE_DIR  0x4000u
 #define VFS_MODE_FILE 0x8000u
@@ -74,6 +75,8 @@ typedef struct vfs_ops {
                   const void *buf, size_t len, size_t *done);
     int  (*create)(struct vfs_superblock *sb, vfs_inode_t *dir, const char *name,
                    uint32_t mode, vfs_inode_t **out);
+    int  (*mkdir)(struct vfs_superblock *sb, vfs_inode_t *dir, const char *name,
+                  uint32_t mode, vfs_inode_t **out);
     int  (*truncate)(struct vfs_superblock *sb, vfs_inode_t *inode, uint64_t size);
     void (*put_inode)(struct vfs_superblock *sb, vfs_inode_t *inode);
 } vfs_ops_t;
@@ -118,6 +121,7 @@ int  vfs_stat(const char *path, vfs_stat_t *out);
 int  vfs_open(const char *path, vfs_file_t **out);
 int  vfs_open_flags(const char *path, uint32_t flags, vfs_file_t **out);
 int  vfs_create(const char *path, uint32_t mode);
+int  vfs_mkdir(const char *path, uint32_t mode);
 int  vfs_read(vfs_file_t *file, void *buf, size_t len, size_t *done);
 int  vfs_write(vfs_file_t *file, const void *buf, size_t len, size_t *done);
 int  vfs_seek(vfs_file_t *file, uint64_t pos);

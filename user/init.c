@@ -11,6 +11,7 @@
 
 typedef unsigned long u64;
 typedef long i64;
+typedef unsigned int u32;
 
 #define O_RDONLY 0
 #define O_RDWR   2
@@ -56,6 +57,23 @@ static i64 zx_seek(i64 fd, i64 offset, i64 whence)
 static i64 zx_close(i64 fd)
 {
     return zx_syscall3(8, fd, 0, 0);
+}
+
+static i64 zx_mkdir(const char *path)
+{
+    return zx_syscall3(12, (i64)(u64)path, 0, 0);
+}
+
+typedef struct {
+    u64 size;
+    u64 ino;
+    u32 mode;
+    u32 pad;
+} zx_stat_t;
+
+static i64 zx_stat(const char *path, zx_stat_t *st)
+{
+    return zx_syscall3(9, (i64)(u64)path, (i64)(u64)st, 0);
 }
 
 __attribute__((noreturn)) static void zx_exit(i64 status)
@@ -115,6 +133,11 @@ __attribute__((noreturn)) void _start(void)
     if (fd >= 0) {
         i64 n = zx_read(fd, buf, sizeof(buf));
         (void)zx_close(fd);
+        zx_stat_t dst;
+        if (zx_stat("/ZDATA", &dst) < 0 || (dst.mode & 0x4000u) == 0) {
+            say("init: directory verify FAILED\n");
+            zx_exit(6);
+        }
         if (n == PAYLOAD_LEN && same(buf, k_payload, PAYLOAD_LEN)) {
             say("init: verified ZENOX-PERSIST-42\n");
             zx_exit(0);
@@ -124,6 +147,12 @@ __attribute__((noreturn)) void _start(void)
     }
 
     /* 3. Create it, write, seek back, read back and verify. */
+    i64 drc = zx_mkdir("/ZDATA");
+    if (drc < 0 && drc != -17) { /* -EEXIST is fine */
+        say("init: mkdir failed\n");
+        zx_exit(7);
+    }
+
     fd = zx_open(path, O_RDWR | O_CREAT | O_TRUNC);
     if (fd < 0) {
         say("init: create failed\n");

@@ -442,6 +442,60 @@ int vfs_create(const char *path, uint32_t mode)
     return VFS_OK;
 }
 
+int vfs_mkdir(const char *path, uint32_t mode)
+{
+    if (path == NULL || path[0] != '/') {
+        return VFS_EINVAL;
+    }
+    vfs_dentry_t *existing = NULL;
+    int rc = vfs_resolve(path, &existing);
+    if (rc == VFS_OK) {
+        return VFS_EEXIST;
+    }
+    if (rc != VFS_ENOENT) {
+        return rc;
+    }
+    const char *slash = last_slash(path);
+    if (slash == NULL || slash[1] == '\0' || strlen(slash + 1) >= VFS_NAME_MAX) {
+        return VFS_EINVAL;
+    }
+    char parent[VFS_PATH_MAX];
+    const size_t plen = (size_t)(slash - path);
+    if (plen == 0) {
+        strcpy(parent, "/");
+    } else {
+        if (plen >= VFS_PATH_MAX) {
+            return VFS_EINVAL;
+        }
+        memcpy(parent, path, plen);
+        parent[plen] = '\0';
+    }
+    vfs_dentry_t *dir = NULL;
+    rc = vfs_resolve(parent, &dir);
+    if (rc != VFS_OK) {
+        return rc;
+    }
+    if ((dir->inode->mode & VFS_MODE_DIR) == 0) {
+        return VFS_ENOTDIR;
+    }
+    if (dir->inode->sb->ops->mkdir == NULL) {
+        return VFS_ENOSYS;
+    }
+    vfs_inode_t *inode = NULL;
+    rc = dir->inode->sb->ops->mkdir(dir->inode->sb, dir->inode, slash + 1, mode, &inode);
+    if (rc != VFS_OK) {
+        return rc;
+    }
+    vfs_dentry_t *d = (vfs_dentry_t *)kzalloc(sizeof(vfs_dentry_t));
+    if (d == NULL) {
+        return VFS_ENOMEM;
+    }
+    strncpy(d->name, slash + 1, VFS_NAME_MAX - 1);
+    d->inode = inode;
+    dentry_link(dir, d);
+    return VFS_OK;
+}
+
 int vfs_read(vfs_file_t *file, void *buf, size_t len, size_t *done)
 {
     if (file == NULL || !file->used || buf == NULL || done == NULL) {
@@ -548,6 +602,9 @@ const char *vfs_error_name(int err)
     case VFS_EBUSY:     return "busy";
     case VFS_ENOTEMPTY: return "not empty";
     case VFS_ENOSYS:    return "not supported";
+    case VFS_EEXIST:    return "already exists";
+    case VFS_EFAULT:    return "bad address";
+    case VFS_ENOSPC:    return "no space";
     default:            return "unknown";
     }
 }

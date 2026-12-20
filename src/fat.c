@@ -1183,29 +1183,17 @@ static int fat_find_free_slot(fat_fs_t *fs, uint32_t dir_cluster,
     return VFS_ENOSPC; /* directory extension on create is not supported */
 }
 
-static int fat_create(vfs_superblock_t *sb, vfs_inode_t *dir, const char *name,
-                      uint32_t mode, vfs_inode_t **out)
+static int fat_parse_name(const char *name, char *base, char *ext)
 {
-    (void)mode;
-    fat_fs_t *fs = (fat_fs_t *)sb->fs_data;
-    fat_node_t *dn = (fat_node_t *)dir->fs_data;
-    if (dn == NULL || (dir->mode & VFS_MODE_DIR) == 0) {
-        return VFS_ENOTDIR;
-    }
     if (name == NULL || name[0] == '\0') {
         return VFS_EINVAL;
     }
-
-    /* Creation supports 8.3 names only; long-name creation is LFN-write work
-     * that this stage does not implement (reads still support LFN). */
-    char base[9];
-    char ext[4];
     uint32_t bi = 0;
     uint32_t ei = 0;
     const char *dot = strchr(name, '.');
     const size_t blen = dot ? (size_t)(dot - name) : strlen(name);
     if (blen == 0 || blen > 8 || (dot && strlen(dot + 1) > 3)) {
-        return VFS_ENOSYS;
+        return VFS_ENOSYS; /* long-name creation is not implemented */
     }
     for (size_t i = 0; i < blen; i++) {
         char c = name[i];
@@ -1217,8 +1205,8 @@ static int fat_create(vfs_superblock_t *sb, vfs_inode_t *dir, const char *name,
     }
     base[bi] = '\0';
     if (dot) {
-        for (const char *e = dot + 1; *e; e++) {
-            char c = *e;
+        for (const char *p = dot + 1; *p; p++) {
+            char c = *p;
             if (c >= 'a' && c <= 'z') c = (char)(c - 'a' + 'A');
             if (!((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9'))) {
                 return VFS_ENOSYS;
@@ -1227,30 +1215,241 @@ static int fat_create(vfs_superblock_t *sb, vfs_inode_t *dir, const char *name,
         }
     }
     ext[ei] = '\0';
+    return VFS_OK;
+}
 
-    uint64_t sector = 0;
-    uint32_t off = 0;
-    int rc = fat_find_free_slot(fs, dn->first_cluster, &sector, &off);
+static int fat_zero_cluster(fat_fs_t *fs, uint32_t cluster)
+{
+    uint64_t sector;
+    if (cluster_to_sector(fs, cluster, &sector) != VFS_OK) {
+        return VFS_EIO;
+    }
+    memset(g_sector, 0, fs->bytes_per_sector);
+    for (uint32_t s = 0; s < fs->sectors_per_cluster; s++) {
+        if (block_write(fs->dev, sector + s, 1, g_sector) != BLOCK_OK) {
+            return VFS_EIO;
+        }
+    }
+    return VFS_OK;
+}
+
+/* A free directory slot, extending a cluster-backed directory by one cluster
+ * when it is full. The fixed FAT12/16 root directory cannot grow. */
+static int fat_dir_slot(fat_fs_t *fs, fat_node_t *dir, uint64_t *sector_out,
+                        uint32_t *off_out)
+{
+    int rc = fat_find_free_slot(fs, dir->first_cluster, sector_out, off_out);
+    if (rc != VFS_ENOSPC) {
+        return rc;
+    }
+    if (dir->first_cluster == 0) {
+        return VFS_ENOSPC; /* fixed root directory is full */
+    }
+
+    uint32_t newc;
+    rc = fat_alloc_cluster(fs, &newc);
     if (rc != VFS_OK) {
         return rc;
     }
+    if (fat_zero_cluster(fs, newc) != VFS_OK) {
+        (void)fat_free_chain(fs, newc);
+        return VFS_EIO;
+    }
+    /* The zeroed cluster must be durable before it becomes reachable. */
+    if (fat_sync(fs) != VFS_OK) {
+        (void)fat_free_chain(fs, newc);
+        return VFS_EIO;
+    }
+
+    uint32_t tail = dir->first_cluster;
+    uint32_t steps = 0;
+    for (;;) {
+        uint32_t next;
+        if (fat_next(fs, tail, &next) != VFS_OK) {
+            (void)fat_free_chain(fs, newc);
+            return VFS_EIO;
+        }
+        if (next == 0) {
+            break;
+        }
+        tail = next;
+        if (++steps > fs->cluster_count) {
+            (void)fat_free_chain(fs, newc);
+            return VFS_EIO;
+        }
+    }
+    if (fat_set(fs, tail, newc) != VFS_OK) {
+        (void)fat_free_chain(fs, newc);
+        return VFS_EIO;
+    }
+    if (fat_sync(fs) != VFS_OK) {
+        return VFS_EIO;
+    }
+
+    uint64_t sector;
+    if (cluster_to_sector(fs, newc, &sector) != VFS_OK) {
+        return VFS_EIO;
+    }
+    *sector_out = sector;
+    *off_out = 0;
+    return VFS_OK;
+}
+
+static int fat_write_dir_entry(fat_fs_t *fs, uint64_t sector, uint32_t offset,
+                               const char *base, const char *ext, uint8_t attr,
+                               uint32_t cluster, uint32_t size)
+{
     if (block_read(fs->dev, sector, 1, g_sector) != BLOCK_OK) {
         return VFS_EIO;
     }
-    uint8_t *e = g_sector + off;
+    uint8_t *e = g_sector + offset;
     memset(e, ' ', 11);
     for (uint32_t i = 0; base[i]; i++) e[i] = (uint8_t)base[i];
     for (uint32_t i = 0; ext[i]; i++) e[8 + i] = (uint8_t)ext[i];
-    e[11] = FAT_ATTR_ARCHIVE;
+    e[11] = attr;
     memset(e + 12, 0, 20);
-    if (block_write(fs->dev, sector, 1, g_sector) != BLOCK_OK) {
-        return VFS_EIO;
+    uint16_t lo = (uint16_t)(cluster & 0xFFFFu);
+    memcpy(e + 26, &lo, 2);
+    if (fs->type == 32) {
+        uint16_t hi = (uint16_t)((cluster >> 16) & 0xFFFFu);
+        memcpy(e + 20, &hi, 2);
+    }
+    uint32_t sz = size;
+    memcpy(e + 28, &sz, 4);
+    return block_write(fs->dev, sector, 1, g_sector) == BLOCK_OK ? VFS_OK : VFS_EIO;
+}
+
+static int fat_create(vfs_superblock_t *sb, vfs_inode_t *dir, const char *name,
+                      uint32_t mode, vfs_inode_t **out)
+{
+    (void)mode;
+    fat_fs_t *fs = (fat_fs_t *)sb->fs_data;
+    fat_node_t *dn = (fat_node_t *)dir->fs_data;
+    if (dn == NULL || (dir->mode & VFS_MODE_DIR) == 0) {
+        return VFS_ENOTDIR;
+    }
+    char base[9];
+    char ext[4];
+    int rc = fat_parse_name(name, base, ext);
+    if (rc != VFS_OK) {
+        return rc;
+    }
+
+    uint64_t sector = 0;
+    uint32_t off = 0;
+    rc = fat_dir_slot(fs, dn, &sector, &off);
+    if (rc != VFS_OK) {
+        return rc;
+    }
+    rc = fat_write_dir_entry(fs, sector, off, base, ext, FAT_ATTR_ARCHIVE, 0, 0);
+    if (rc != VFS_OK) {
+        return rc;
     }
     if (fat_sync(fs) != VFS_OK) {
         return VFS_EIO; /* the entry exists but is not durable: report it */
     }
 
     vfs_inode_t *inode = make_inode(fs, sb, 0, false, 0, FAT_ATTR_ARCHIVE, sector, off);
+    if (inode == NULL) {
+        return VFS_ENOMEM;
+    }
+    *out = inode;
+    return VFS_OK;
+}
+
+static int fat_mkdir(vfs_superblock_t *sb, vfs_inode_t *dir, const char *name,
+                     uint32_t mode, vfs_inode_t **out)
+{
+    (void)mode;
+    fat_fs_t *fs = (fat_fs_t *)sb->fs_data;
+    fat_node_t *dn = (fat_node_t *)dir->fs_data;
+    if (dn == NULL || (dir->mode & VFS_MODE_DIR) == 0) {
+        return VFS_ENOTDIR;
+    }
+    char base[9];
+    char ext[4];
+    int rc = fat_parse_name(name, base, ext);
+    if (rc != VFS_OK) {
+        return rc;
+    }
+
+    /* Duplicate names are rejected (case-insensitive, FAT semantics). */
+    lookup_ctx_t lk;
+    memset(&lk, 0, sizeof(lk));
+    lk.name = name;
+    rc = fat_iterate(fs, dn->first_cluster, lookup_cb, &lk);
+    if (rc != VFS_OK) {
+        return rc;
+    }
+    if (lk.found) {
+        return VFS_EEXIST;
+    }
+
+    /* The new directory's cluster: allocate, zero, write . and .. */
+    uint32_t cluster;
+    rc = fat_alloc_cluster(fs, &cluster);
+    if (rc != VFS_OK) {
+        return rc;
+    }
+    if (fat_zero_cluster(fs, cluster) != VFS_OK) {
+        (void)fat_free_chain(fs, cluster);
+        return VFS_EIO;
+    }
+    uint64_t csector;
+    if (cluster_to_sector(fs, cluster, &csector) != VFS_OK ||
+        block_read(fs->dev, csector, 1, g_sector) != BLOCK_OK) {
+        (void)fat_free_chain(fs, cluster);
+        return VFS_EIO;
+    }
+    memset(g_sector, 0, fs->bytes_per_sector);
+    uint8_t *dot = g_sector;
+    memset(dot, ' ', 11);
+    dot[0] = '.';
+    dot[11] = FAT_ATTR_DIR;
+    uint16_t lo = (uint16_t)(cluster & 0xFFFFu);
+    memcpy(dot + 26, &lo, 2);
+    if (fs->type == 32) {
+        uint16_t hi = (uint16_t)((cluster >> 16) & 0xFFFFu);
+        memcpy(dot + 20, &hi, 2);
+    }
+    uint8_t *dotdot = g_sector + 32;
+    memset(dotdot, ' ', 11);
+    dotdot[0] = '.';
+    dotdot[1] = '.';
+    dotdot[11] = FAT_ATTR_DIR;
+    lo = (uint16_t)(dn->first_cluster & 0xFFFFu);
+    memcpy(dotdot + 26, &lo, 2);
+    if (fs->type == 32) {
+        uint16_t hi = (uint16_t)((dn->first_cluster >> 16) & 0xFFFFu);
+        memcpy(dotdot + 20, &hi, 2);
+    }
+    if (block_write(fs->dev, csector, 1, g_sector) != BLOCK_OK) {
+        (void)fat_free_chain(fs, cluster);
+        return VFS_EIO;
+    }
+    /* The directory contents must be durable before the parent entry. */
+    if (fat_sync(fs) != VFS_OK) {
+        (void)fat_free_chain(fs, cluster);
+        return VFS_EIO;
+    }
+
+    uint64_t sector = 0;
+    uint32_t off = 0;
+    rc = fat_dir_slot(fs, dn, &sector, &off);
+    if (rc != VFS_OK) {
+        (void)fat_free_chain(fs, cluster);
+        return rc;
+    }
+    rc = fat_write_dir_entry(fs, sector, off, base, ext, FAT_ATTR_DIR, cluster, 0);
+    if (rc != VFS_OK) {
+        (void)fat_free_chain(fs, cluster);
+        return rc;
+    }
+    if (fat_sync(fs) != VFS_OK) {
+        return VFS_EIO; /* entry written but not durable: reported as failure */
+    }
+
+    vfs_inode_t *inode = make_inode(fs, sb, cluster, true, 0, FAT_ATTR_DIR, sector, off);
     if (inode == NULL) {
         return VFS_ENOMEM;
     }
@@ -1266,6 +1465,7 @@ static const vfs_ops_t g_fat_ops = {
     .read = fat_read,
     .write = fat_write,
     .create = fat_create,
+    .mkdir = fat_mkdir,
     .truncate = fat_truncate,
     .put_inode = fat_put_inode,
 };

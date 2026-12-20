@@ -1,0 +1,82 @@
+#pragma once
+#include <stdint.h>
+#include <stdbool.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/*
+ * ZENOX system-call ABI, version 1.
+ *
+ * Invocation: the SYSCALL instruction.
+ *   RAX                      call number
+ *   RDI, RSI, RDX, R10, R8, R9  arguments 1..6
+ * Return:
+ *   RAX = result (>= 0) or a negative error code, ZX_ERR(errno)
+ *
+ * Preserved: RBX, RBP, R12, R13, R14, R15.
+ * Clobbered: RAX (return), RCX and R11 (by SYSCALL itself), RDI, RSI, RDX,
+ *            R8, R9, R10 (scratch).
+ *
+ * The kernel enters with interrupts masked (FMASK) and may sleep or yield
+ * inside a call. Call numbers are stable and are never reused; new calls get
+ * new numbers. SYS_INFO reports the ABI version.
+ */
+
+#define ZX_SYSCALL_ABI_VERSION 1u
+
+#define ZX_EPERM     1
+#define ZX_ENOENT    2
+#define ZX_EBADF     9
+#define ZX_EFAULT   14
+#define ZX_EINVAL   22
+#define ZX_ENOSYS   38
+#define ZX_EOVERFLOW 75
+
+#define ZX_ERR(n) (-(int64_t)(n))
+
+typedef uint64_t (*syscall_fn_t)(uint64_t a1, uint64_t a2, uint64_t a3,
+                                 uint64_t a4, uint64_t a5, uint64_t a6);
+
+enum {
+    SYS_GETPID = 0,
+    SYS_EXIT   = 1,
+    SYS_WRITE  = 2,
+    SYS_INFO   = 3,
+    SYS_YIELD  = 4,
+    SYS_SLEEP  = 5,
+    SYS_COUNT
+};
+
+enum {
+    SYSINFO_ABI_VERSION = 0,
+    SYSINFO_KERNEL_VERSION = 1,
+    SYSINFO_MEM_TOTAL_PAGES = 2,
+    SYSINFO_MEM_FREE_PAGES = 3,
+    SYSINFO_CPU_COUNT = 4,
+    SYSINFO_TICK_HZ = 5,
+    SYSINFO_UPTIME_TICKS = 6,
+    SYSINFO_PAGE_SIZE = 7
+};
+
+void        syscall_init(void);
+uint64_t    syscall_dispatch(uint64_t nr, uint64_t a1, uint64_t a2, uint64_t a3,
+                             uint64_t a4, uint64_t a5, uint64_t a6);
+int         syscall_register(uint64_t nr, const char *name, syscall_fn_t fn);
+const char *syscall_name(uint64_t nr);
+uint64_t    syscall_last_exit_status(void);
+uint64_t    syscall_exit_count(void);
+
+/* True when a SYSRET to rip with rsp is safe (both inside the user window).
+ * The assembly return path enforces the same predicate. */
+bool        syscall_return_is_safe(uint64_t rip, uint64_t rsp);
+
+/* Test helper (src/arch/syscall.asm): performs a real SYSCALL and reports
+ * which callee-saved registers were clobbered. */
+uint64_t    syscall_invoke(uint64_t nr, uint64_t a1, uint64_t a2, uint64_t a3,
+                           uint64_t *clobbered_mask);
+
+#ifdef __cplusplus
+}
+#endif

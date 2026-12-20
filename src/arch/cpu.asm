@@ -34,6 +34,7 @@ idt_load:
 
 ; void cpuid_leaf(uint32_t leaf, uint32_t subleaf, uint32_t out[4])
 cpuid_leaf:
+    push rbx                ; CPUID clobbers EBX, which is callee-saved
     mov r9, r8
     mov eax, ecx
     mov ecx, edx
@@ -42,6 +43,7 @@ cpuid_leaf:
     mov [r9 + 4], ebx
     mov [r9 + 8], ecx
     mov [r9 + 12], edx
+    pop rbx
     ret
 
 ; Stack probe stub: the firmware stack is already committed, so just return.

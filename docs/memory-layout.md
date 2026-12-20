@@ -129,8 +129,8 @@ Notes:
 - "Free" is taken at the prompt after the self-tests.
 - The 5 GiB guest has RAM above 4 GiB and was verified to be managed (the
   addressable limit is 7 GiB because QEMU places the upper RAM window there).
-- The kernel image is ~56 KiB and the static tables (IDT, font, stack, bitmap
-  fallback) are well under 300 KiB.
+- The kernel image is ~92 KiB and the static tables (IDT, font, kernel stack,
+  IST stacks, TSS, bitmap fallback) are well under 400 KiB.
 
 ## The 2 GB target
 

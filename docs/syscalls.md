@@ -1,0 +1,89 @@
+# ZenoxOS System Calls
+
+Status: M4 Stage 4. Kernel-side infrastructure and six calls are implemented
+and tested. Ring-3 callers arrive in Stage 5.
+
+## ABI v1
+
+| Item | Convention |
+|---|---|
+| Instruction | `SYSCALL` |
+| Number | `RAX` |
+| Arguments | `RDI, RSI, RDX, R10, R8, R9` (1..6) |
+| Return | `RAX` = result >= 0 or negative error `ZX_ERR(errno)` |
+| Preserved | `RBX, RBP, R12, R13, R14, R15` |
+| Clobbered | `RAX, RCX, R11` (SYSCALL), `RDI, RSI, RDX, R8, R9, R10` |
+
+The ABI version is 1 and is reported by `SYS_INFO(SYSINFO_ABI_VERSION)`. Call
+numbers are stable and never reused; a removed call's number stays reserved.
+New calls get new numbers. Registered names are available through
+`syscall_name()` for diagnostics.
+
+## Calls
+
+| Nr | Name | Arguments | Returns |
+|---|---|---|---|
+| 0 | `getpid` | - | current process id |
+| 1 | `exit` | status | terminates the calling thread; `-EPERM` from the shell thread |
+| 2 | `write` | fd, buf, len | bytes written, `-EBADF`, `-EINVAL`, `-EFAULT` |
+| 3 | `info` | field | field value or `-EINVAL` |
+| 4 | `yield` | - | 0 |
+| 5 | `sleep` | ticks | 0, or `-EINVAL` for 0 or more than 360000 |
+
+`write` only supports fd 1 (console), len <= 4096. `info` fields: ABI version,
+kernel version, total/free memory pages, CPU count (1, only the BSP runs),
+tick rate, uptime ticks, page size.
+
+## Dispatcher
+
+`syscall_dispatch(nr, a1..a6)` looks up a 256-entry table. Unknown numbers and
+holes return `-ENOSYS`. Calls register with `syscall_register(nr, name, fn)`;
+duplicate registration is rejected. Versioning is by number stability plus the
+ABI-version info field.
+
+## User pointer validation (`src/uaccess.c`)
+
+A pointer is accepted only when **all** of the following hold:
+
+1. The range `[ptr, ptr + len)` does not overflow and lies entirely inside the
+   user window (`64 TiB .. 65 TiB`).
+2. Every page of the range is present in the address space that is active
+   **right now** (`CR3`), and has `U/S = 1`.
+3. For write-to-user buffers, every page is writable.
+
+Being inside the window is never sufficient. Kernel addresses are rejected
+because they are outside the window; unmapped pages inside the window are
+rejected by the page-table walk.
+
+`copy_from_user`/`copy_to_user` copy page by page, re-validating each chunk.
+With one thread per address space this is race-free in practice; a concurrent
+unmap could still invalidate a page between validation and access, which is
+documented as a Stage 5 item (it requires a per-process lock or a
+fault-fixup copy).
+
+## Security properties
+
+- Kernel structures are never exposed to user-controlled pointers: arguments
+  are copied into kernel buffers with explicit bounds.
+- Invalid numbers, bad descriptors, oversized lengths, kernel pointers,
+  unmapped pages and ranges crossing the window end are all rejected.
+- The SYSRET return validates RIP/RSP against the user window and sanitizes
+  RFLAGS; invalid contexts halt instead of returning.
+
+## Testing
+
+The `system calls + user pointers` self-test covers: getpid, info (valid and
+invalid field), yield, sleep (valid, invalid), `exit` refused for the shell,
+a real SYSCALL round trip with callee-saved register preservation, the
+return-safety predicate, and inside a private process address space: a valid
+user write, kernel pointer, unmapped page, window-crossing range, bad fd, and
+a full SYSCALL path writing from the user buffer. `SYS_EXIT` from a worker
+thread records its status. All boot configurations pass.
+
+## Known limitations
+
+- No file descriptor table (fd 1 is the console by convention).
+- No user mode yet; the ring-3 `SYSRET` path is implemented but untested until
+  Stage 5.
+- No blocking I/O, signals, restart semantics or process-wide exit status.
+- Validation assumes the address space is not concurrently modified.

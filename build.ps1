@@ -115,7 +115,8 @@ $AsmFiles = @(
     @{ Src = 'src\arch\cpu.asm';     Obj = 'cpu_asm.obj' },
     @{ Src = 'src\arch\entry.asm';   Obj = 'entry.obj' },
     @{ Src = 'src\arch\fault.asm';   Obj = 'fault_asm.obj' },
-    @{ Src = 'src\arch\thread.asm';  Obj = 'thread_asm.obj' }
+    @{ Src = 'src\arch\thread.asm';  Obj = 'thread_asm.obj' },
+    @{ Src = 'src\arch\syscall.asm'; Obj = 'syscall_asm.obj' }
 )
 foreach ($a in $AsmFiles) {
     $srcPath = Join-Path $Root $a.Src

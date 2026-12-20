@@ -17,7 +17,7 @@ Last updated: 2026-12-20
 - **M1 - C++ freestanding foundation**: complete.
 - **M2 - paging and memory protection**: complete.
 - **M3 - platform and interrupt-controller modernization**: complete.
-- **M4 - execution model**: **stages 1-3 complete** (kernel threads, preemptive scheduler, processes and address spaces); stages 4-5 (syscalls, user mode) awaiting authorization.
+- **M4 - execution model**: **stages 1-4 complete** (kernel threads, preemptive scheduler, processes and address spaces, syscalls and privilege infrastructure); Stage 5 (ELF loading and user mode) awaiting authorization.
 
 ## M3 summary
 
@@ -59,31 +59,39 @@ Last updated: 2026-12-20
   1 TiB user window at 64 TiB, per-thread CR3 switching, process creation and
   termination, complete page ownership and cleanup, and verified cross-process
   isolation. Documented in `docs/processes.md`.
+- **Stage 4 - syscalls and privilege infrastructure** (`src/syscall.c/.h`,
+  `src/uaccess.c/.h`, `src/arch/syscall.asm`): GDT privilege layout with a
+  64-bit TSS, IST stacks for #DF/NMI/#MC, SYSCALL/SYSRET entry and return with
+  stack selection and fail-closed return validation, ABI v1 with a dispatcher
+  and registration, strict user-pointer validation, and six initial calls
+  (getpid, exit, write, info, yield, sleep). Documented in
+  `docs/cpu-privileges.md` and `docs/syscalls.md`.
 
 ## Build status
 
 - `.\build.ps1` - **passing**. Produces
-  `build/esp/EFI/BOOT/BOOTX64.EFI` (88,064 bytes, PE32+, EFI application,
-  entry `efi_entry`) and `build/zenox.iso` (8,529,920 bytes).
+  `build/esp/EFI/BOOT/BOOTX64.EFI` (93,696 bytes, PE32+, EFI application,
+  entry `efi_entry`) and `build/zenox.iso` (8,536,064 bytes).
 - Toolchain: Clang 23.1.7, NASM 3.02, lld-link 23.1.7, QEMU 11.2.0, Python 3.15.
 
 ## Test results (verified)
 
 | Configuration | Result |
 |---|---|
-| ESP, 256 MiB | **21/21 boot checks**, 21/21 self-tests |
-| ISO, 256 MiB (3 consecutive runs) | **21/21 boot checks**, 21/21 self-tests |
-| ESP, 2048 MiB | **21/21 boot checks**, 21/21 self-tests |
-| ESP, 5120 MiB (RAM above 4 GiB) | **21/21 boot checks**, 21/21 self-tests |
-| ESP, `-smp 2` | **21/21 boot checks**, 21/21 self-tests |
-| ESP, `-cpu max` | **21/21 boot checks**, 21/21 self-tests |
+| ESP, 256 MiB | **21/21 boot checks**, 23/23 self-tests |
+| ISO, 256 MiB | **21/21 boot checks**, 23/23 self-tests |
+| ESP, 2048 MiB | **21/21 boot checks**, 23/23 self-tests |
+| ESP, 5120 MiB (RAM above 4 GiB) | **21/21 boot checks**, 23/23 self-tests |
+| ESP, `-smp 2` | **21/21 boot checks**, 23/23 self-tests |
+| ESP, `-cpu max` | **21/21 boot checks**, 23/23 self-tests |
 
-The 21 kernel self-test suites include strings, framebuffer, PMM, heap
-(slab/large/aligned/free/reuse/double-free), IDT (256 gates), timer accuracy,
-RTC, CPUID/TSC, COM1/i8042, paging, protection and fault recovery, ACPI,
-APIC + vector registry, SMP topology, kernel threads, preemptive round-robin,
-sleep/wake, mutex, wait queue/lost wakeup, process isolation, and the C++
-runtime.
+The 23 kernel self-test suites include strings, framebuffer, PMM, heap
+(slab/large/aligned/free/reuse/double-free), IDT (256 gates), timer rate
+accuracy (APIC vs PIT), RTC, CPUID/TSC, COM1/i8042, paging, protection and
+fault recovery, ACPI, APIC + vector registry, SMP topology, kernel threads,
+preemptive round-robin, sleep/wake, mutex, wait queue/lost wakeup, process
+isolation, TSS + IST privilege infrastructure, system calls + user pointers,
+and the C++ runtime.
 
 ## Verified limitations
 
@@ -112,7 +120,7 @@ missing `PTE_NX`; PMM bitmap placed at physical address 0 masquerading as NULL.
 a polled PIT window (independent of interrupts and more accurate), and the
 panic path de-duplicated on serial.
 
-**M4 stages 1-2**:
+**M4 stages 1-4**:
 
 - `thread_switch` preserved only six registers, but the Windows x64 ABI also
   treats RDI and RSI as callee-saved; a live local was corrupted into a
@@ -129,6 +137,14 @@ panic path de-duplicated on serial.
   earlier threads' stacks; the test now waits for the system to quiesce.
 - The periodic LAPIC period is now refined by counting LAPIC vs PIT interrupts
   over the same window instead of TSC deltas across `hlt`.
+- `cpuid_leaf` did not preserve RBX. CPUID clobbers it and the Windows x64 ABI
+  treats it as callee-saved, so the caller's vendor-string bytes became a bogus
+  pointer and caused a page fault.
+- The SYSCALL test helper clobbered RDI/RSI (also callee-saved) while passing
+  syscall arguments, corrupting its caller.
+- The timer accuracy self-test compared against the TSC while the LAPIC rate
+  depends on vCPU scheduling under emulation; it now compares APIC ticks to
+  PIT ticks, which are affected equally.
 
 ## Other known limitations
 
@@ -141,14 +157,16 @@ panic path de-duplicated on serial.
   serialization and no explicit join (see `docs/scheduler.md`).
 - Processes are address-space containers: no user mode, fork/exec, IPC, file
   descriptors or exit status yet (see `docs/processes.md`).
+- Syscalls: no file-descriptor table, no blocking I/O, and user-pointer
+  validation assumes the address space is not concurrently modified. The
+  ring-3 SYSRET path exists but cannot execute until Stage 5. No `swapgs` or
+  per-CPU GS yet (see `docs/syscalls.md`, `docs/cpu-privileges.md`).
 - The `tools/ovmf` blobs are unused and can be removed after review.
 
-## M4 remaining stages (4-5) - awaiting authorization
+## M4 remaining stages (5) - awaiting authorization
 
-Stages 1-3 are complete (see above). Remaining:
+Stages 1-4 are complete (see above). Remaining:
 
-- **Stage 4 - system calls**: TSS + IST stacks, SYSCALL/SYSRET entry, a
-  documented ABI, argument and user-pointer validation.
 - **Stage 5 - ELF64 loading and user mode**: validated loader, segment
   permissions, user/kernel stack separation, a minimal user test program, and
   the kernel shell kept operational until user space is verified.

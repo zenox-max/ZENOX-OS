@@ -55,6 +55,8 @@ kernel                src/kernel.c      zenox_entry(), init order
 | SMP | `smp.c/.h` | Processor discovery, per-CPU data, prepared AP stacks |
 | Threads | `thread.c/.h`, `arch/thread.asm` | TCBs, guarded stacks, context switch, preemptive scheduler, wait queues and mutexes |
 | Processes | `process.c/.h` | PCBs, private address spaces, switching, ownership and cleanup |
+| Syscalls | `syscall.c/.h`, `arch/syscall.asm` | ABI, dispatcher, SYSCALL/SYSRET entry and return |
+| User access | `uaccess.c/.h` | User pointer validation and bounded copies |
 | CPU | `cpu.c/.h`, `arch/isr.asm`, `arch/cpu.asm`, `arch/entry.asm` | Descriptor tables, stack, PIC, ISR dispatch, panic |
 | Timer | `timer.c/.h` | PIT 100 Hz tick, TSC calibration |
 | Keyboard | `keyboard.c/.h` | PS/2 scan code set 1 to ASCII, IRQ1 ring |
@@ -73,6 +75,9 @@ kernel                src/kernel.c      zenox_entry(), init order
 - Each thread carries an address space (`cr3`); processes own private PML4s
   whose kernel half is shared with the master address space (M4 stage 3). See
   `docs/processes.md`.
+- The TSS and IST stacks are loaded at boot; `SYSCALL` enters through LSTAR
+  and returns with `SYSRET` (user) or `IRETQ` (kernel). See
+  `docs/cpu-privileges.md` and `docs/syscalls.md`.
 - GDT: null, 64-bit kernel code `0x08`, kernel data `0x10`, dormant user data
   `0x18` and user code `0x20` for the future.
 - Paging: the kernel owns a 4-level address space, identity-mapped, with NX and
@@ -147,11 +152,12 @@ Details: `docs/interrupts.md`, `docs/acpi.md`, `docs/smp.md`.
 8. No page is ever both writable and executable.
 9. The kernel stack guard page is never mapped.
 10. Panics are explicit: no silent corruption.
+11. Syscall arguments are never trusted: user ranges are validated against the live page tables before every copy.
+12. A user return context is validated before SYSRET; an invalid one halts instead of returning.
 
 ## Deliberately not here yet
 
-Per-process address spaces, user mode and syscalls, scheduler and processes,
-storage and filesystems, networking, USB, SMP execution (secondary processors
-are parked), ACPI AML parsing, GPU acceleration, desktop, compatibility
-runtimes, AI services. These are tracked in `PROJECT_STATUS.md` and must not be
-presented as implemented.
+Ring-3 user mode and user processes, storage and filesystems, networking, USB,
+SMP execution (secondary processors are parked), ACPI AML parsing, GPU
+acceleration, desktop, compatibility runtimes, AI services. These are tracked in
+`PROJECT_STATUS.md` and must not be presented as implemented.

@@ -82,6 +82,7 @@ bool      sched_started(void);
  * safe: the kernel half of every address space is shared. */
 void      thread_set_address_space(uint64_t cr3);
 uint64_t  thread_address_space(void);
+bool      thread_is_main(void);
 
 #ifdef __cplusplus
 }

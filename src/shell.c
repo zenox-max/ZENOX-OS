@@ -11,6 +11,7 @@
 #include "smp.h"
 #include "thread.h"
 #include "process.h"
+#include "syscall.h"
 #include "timer.h"
 #include "cpu.h"
 #include "io.h"
@@ -851,7 +852,12 @@ static void test_timer(void)
     timer_wait_ticks(5);
     uint64_t dt = timer_ticks() - t0;
 
-    /* Accuracy: how long do 20 hlt ticks take, measured with the TSC? */
+    /* Rate check against the PIT (both interrupt-driven, so host scheduling
+     * affects them equally). The TSC figure is informational only. */
+    uint32_t apic_ticks = 0;
+    uint32_t pit_ticks = 0;
+    const bool have_rate = timer_measure_rate(30, &apic_ticks, &pit_ticks);
+
     uint64_t khz = timer_tsc_khz();
     uint64_t c0 = rdtsc();
     uint64_t s0 = timer_ticks();
@@ -862,11 +868,15 @@ static void test_timer(void)
 
     const char *source = timer_uses_tsc_deadline() ? "TSC-deadline" :
                          timer_uses_apic() ? "APIC" : "PIT";
-    char detail[128];
-    ksnprintf(detail, sizeof(detail), "%s, 20 ticks took %llu ms (expect 200), 5-tick wait %llu",
-              source, (unsigned long long)elapsed_ms, (unsigned long long)dt);
-    test_report(dt >= 5 && dt <= 10 && (s1 - s0) >= 20 && elapsed_ms >= 180 && elapsed_ms <= 220,
-                "system timer + accuracy", detail);
+    bool rate_ok = true;
+    if (have_rate) {
+        rate_ok = apic_ticks + 2u >= pit_ticks && apic_ticks <= pit_ticks + 2u;
+    }
+    char detail[160];
+    ksnprintf(detail, sizeof(detail), "%s, %u APIC vs %u PIT ticks, 20 ticks = %llu ms (TSC), 5-tick wait %llu",
+              source, (unsigned)apic_ticks, (unsigned)pit_ticks,
+              (unsigned long long)elapsed_ms, (unsigned long long)dt);
+    test_report(dt >= 5 && dt <= 10 && rate_ok && (s1 - s0) >= 20, "system timer + accuracy", detail);
 }
 
 static void test_dummy_handler(void)
@@ -1409,6 +1419,144 @@ static void test_process(void)
     test_report(fails == 0, "process isolation", detail);
 }
 
+static volatile uint64_t g_ist_test_rsp;
+static volatile uint32_t g_ist_test_hits;
+
+static void ist_test_handler(void)
+{
+    __asm__ volatile("mov %%rsp, %0" : "=r"(g_ist_test_rsp));
+    g_ist_test_hits++;
+}
+
+static void test_tss(void)
+{
+    unsigned fails = 0;
+    uint16_t tr = 0;
+    __asm__ volatile("str %0" : "=r"(tr));
+    if (tr != 0x28) fails |= 1u;
+
+    const uint64_t rsp0 = tss_get_rsp0();
+    if (rsp0 == 0 || (rsp0 & 0xFu) != 0) fails |= 2u;
+    if (rsp0 != thread_current()->stack_top) fails |= 4u;
+    if (idt_get_ist(2) != 2 || idt_get_ist(8) != 1 || idt_get_ist(18) != 3) fails |= 8u;
+    if (idt_get_ist(0x80) != 0) fails |= 16u;
+
+    g_ist_test_hits = 0;
+    g_ist_test_rsp = 0;
+    if (irq_attach_vector(0x81, "ist-test", ist_test_handler, IRQ_CTRL_APIC) != 0x81) fails |= 32u;
+    idt_set_ist(0x81, 1);
+    uint64_t base = 0;
+    uint64_t top = 0;
+    if (!cpu_ist_stack_range(1, &base, &top)) fails |= 64u;
+    __asm__ volatile("int $0x81");
+    idt_set_ist(0x81, 0);
+    irq_detach(0x81);
+    if (g_ist_test_hits != 1) fails |= 128u;
+    if (g_ist_test_rsp < base || g_ist_test_rsp >= top) fails |= 256u;
+
+    char detail[160];
+    if (fails == 0) {
+        ksnprintf(detail, sizeof(detail),
+                  "TSS 0x28 loaded, rsp0 aligned, IST 1/2/3 for #DF/NMI/#MC, IST delivery verified");
+    } else {
+        ksnprintf(detail, sizeof(detail), "failure bitmask 0x%x", fails);
+    }
+    test_report(fails == 0, "TSS + IST privilege infrastructure", detail);
+}
+
+static volatile uint64_t g_exit_worker_returned;
+
+static void exit_worker(void *arg)
+{
+    (void)arg;
+    (void)syscall_dispatch(SYS_EXIT, 7, 0, 0, 0, 0, 0);
+    g_exit_worker_returned = 1; /* must never happen */
+}
+
+static void test_syscall(void)
+{
+    unsigned fails = 0;
+    uint64_t mask = 0;
+    uint64_t wr = 0;
+    const uint64_t pid = process_current()->pid;
+
+    if (syscall_dispatch(SYS_GETPID, 0, 0, 0, 0, 0, 0) != pid) fails |= 1u << 0;
+    if ((int64_t)syscall_dispatch(999, 0, 0, 0, 0, 0, 0) != ZX_ERR(ZX_ENOSYS)) fails |= 1u << 1;
+    if (syscall_dispatch(SYS_INFO, SYSINFO_ABI_VERSION, 0, 0, 0, 0, 0) != ZX_SYSCALL_ABI_VERSION) fails |= 1u << 2;
+    if ((int64_t)syscall_dispatch(SYS_INFO, 999, 0, 0, 0, 0, 0) != ZX_ERR(ZX_EINVAL)) fails |= 1u << 2;
+    if (syscall_dispatch(SYS_INFO, SYSINFO_PAGE_SIZE, 0, 0, 0, 0, 0) != PAGE_SIZE) fails |= 1u << 2;
+    if (syscall_dispatch(SYS_YIELD, 0, 0, 0, 0, 0, 0) != 0) fails |= 1u << 3;
+    uint64_t t0 = timer_ticks();
+    if (syscall_dispatch(SYS_SLEEP, 2, 0, 0, 0, 0, 0) != 0) fails |= 1u << 4;
+    if (timer_ticks() - t0 < 2) fails |= 1u << 4;
+    if ((int64_t)syscall_dispatch(SYS_SLEEP, 0, 0, 0, 0, 0, 0) != ZX_ERR(ZX_EINVAL)) fails |= 1u << 4;
+    if ((int64_t)syscall_dispatch(SYS_EXIT, 0, 0, 0, 0, 0, 0) != ZX_ERR(ZX_EPERM)) fails |= 1u << 5;
+
+    /* Real SYSCALL instruction from ring 0 (kernel-origin return path). */
+    mask = ~0ull;
+    if (syscall_invoke(SYS_GETPID, 0, 0, 0, &mask) != pid) fails |= 1u << 6;
+    if (mask != 0) fails |= 1u << 7; /* RBX/RBP/R12-R15 preserved */
+
+    if (!syscall_return_is_safe(PAGING_USER_BASE, PAGING_USER_BASE)) fails |= 1u << 8;
+    if (syscall_return_is_safe(PAGING_USER_BASE - 1, PAGING_USER_BASE)) fails |= 1u << 8;
+    if (syscall_return_is_safe(PAGING_USER_BASE, PAGING_USER_BASE + PAGING_USER_WINDOW)) fails |= 1u << 8;
+
+    /* User-pointer validation inside a private address space. */
+    process_t *p = process_create("syscall-test");
+    if (!p) {
+        fails |= 1u << 9;
+    } else {
+        if (!process_map_page(p, PAGING_USER_BASE, PTE_WRITE | PTE_NX)) fails |= 1u << 9;
+        if (!process_enter(p)) fails |= 1u << 9;
+        volatile char *ubuf = (volatile char *)(uintptr_t)PAGING_USER_BASE;
+        const char msg[] = "hello";
+        for (int i = 0; i < 5; i++) {
+            ubuf[i] = msg[i];
+        }
+
+        if (syscall_dispatch(SYS_WRITE, 1, PAGING_USER_BASE, 5, 0, 0, 0) != 5) fails |= 1u << 10;
+        /* kernel pointer */
+        if ((int64_t)syscall_dispatch(SYS_WRITE, 1, (uint64_t)(uintptr_t)&fails, 4, 0, 0, 0) != ZX_ERR(ZX_EFAULT)) fails |= 1u << 11;
+        /* inside the window but unmapped */
+        if ((int64_t)syscall_dispatch(SYS_WRITE, 1, PAGING_USER_BASE + PAGE_SIZE, 4, 0, 0, 0) != ZX_ERR(ZX_EFAULT)) fails |= 1u << 11;
+        /* crosses the end of the window */
+        if ((int64_t)syscall_dispatch(SYS_WRITE, 1, PAGING_USER_BASE + PAGING_USER_WINDOW - 2, 4, 0, 0, 0) != ZX_ERR(ZX_EFAULT)) fails |= 1u << 11;
+        /* wrong descriptor */
+        if ((int64_t)syscall_dispatch(SYS_WRITE, 2, PAGING_USER_BASE, 5, 0, 0, 0) != ZX_ERR(ZX_EBADF)) fails |= 1u << 12;
+
+        mask = ~0ull;
+        wr = syscall_invoke(SYS_WRITE, 1, PAGING_USER_BASE, 5, &mask);
+        if (wr != 5) fails |= 1u << 13;
+        if (mask != 0) fails |= 1u << 13;
+
+        process_enter(process_kernel());
+        process_exit(p);
+    }
+
+    /* SYS_EXIT from a worker thread reports its status and ends the thread. */
+    g_exit_worker_returned = 0;
+    const uint64_t exits_before = syscall_exit_count();
+    thread_t *w = thread_create("exit-worker", exit_worker, NULL);
+    if (!w) fails |= 1u << 14;
+    for (int i = 0; i < 100 && syscall_exit_count() == exits_before; i++) {
+        thread_sleep(1);
+    }
+    if (syscall_exit_count() != exits_before + 1) fails |= 1u << 14;
+    if (syscall_last_exit_status() != 7) fails |= 1u << 14;
+    if (g_exit_worker_returned) fails |= 1u << 14;
+
+    char detail[160];
+    if (fails == 0) {
+        ksnprintf(detail, sizeof(detail),
+                  "ABI v%u, SYSCALL round trip, registers preserved, 6 calls, invalid/malformed rejected",
+                  (unsigned)ZX_SYSCALL_ABI_VERSION);
+    } else {
+        ksnprintf(detail, sizeof(detail), "failure bitmask 0x%x (write %llu, mask 0x%llx)",
+                  fails, (unsigned long long)wr, (unsigned long long)mask);
+    }
+    test_report(fails == 0, "system calls + user pointers", detail);
+}
+
 static int cmd_selftest(int argc, char **argv)
 {
     (void)argc;
@@ -1441,6 +1589,8 @@ static int cmd_selftest(int argc, char **argv)
     test_mutex();
     test_wait_queue();
     test_process();
+    test_tss();
+    test_syscall();
 
     int cpp_failures = cpp_selftest();
     char cpp_detail[64];

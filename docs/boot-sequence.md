@@ -78,8 +78,10 @@ pointer is ever stored in `boot_info_t`.
 | 13 | `timer_init()` | calibrate, start APIC timer (TSC-deadline if supported) or PIT |
 | 14 | `keyboard_init()`, `serial_enable_irq()` | driver setup |
 | 15 | `irq_attach_isa(1/4)`, unmask | route keyboard and COM1 |
-| 16 | `sti` | interrupts may now arrive |
-| 17 | `shell_run()` | never returns |
+| 16 | `syscall_init()` | SYSCALL/SYSRET MSRs and the call table |
+| 17 | `sti` | interrupts may now arrive |
+| 18 | `sched_start()` | preemption enabled |
+| 19 | `shell_run()` | never returns |
 
 The boot log is mirrored to COM1 and to the framebuffer.
 

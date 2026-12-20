@@ -1,6 +1,7 @@
 #include "thread.h"
 #include "io.h"
 #include "irq.h"
+#include "cpu.h"
 #include "memory.h"
 #include "paging.h"
 #include "fault.h"
@@ -104,6 +105,7 @@ static void schedule(void)
         write_cr3(next->cr3);
         g_active_cr3 = next->cr3;
     }
+    tss_set_rsp0(next->stack_top);
     thread_switch(&prev->rsp, &next->rsp);
     /* Resumed on this thread's stack: reclaim threads that died meanwhile. */
     thread_reap();
@@ -332,6 +334,11 @@ void thread_set_address_space(uint64_t cr3)
 uint64_t thread_address_space(void)
 {
     return g_active_cr3;
+}
+
+bool thread_is_main(void)
+{
+    return g_current == &g_threads[0];
 }
 
 /* Called from the timer interrupt (interrupts are disabled). Only marks a

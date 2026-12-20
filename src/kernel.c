@@ -14,6 +14,7 @@
 #include "smp.h"
 #include "thread.h"
 #include "process.h"
+#include "syscall.h"
 #include "timer.h"
 #include "keyboard.h"
 #include "shell.h"
@@ -149,6 +150,8 @@ void kernel_main(const boot_info_t *info)
     irq_attach_isa(4, "com1", serial_on_irq);
     irq_unmask_isa(1);
     irq_unmask_isa(4);
+
+    syscall_init();
 
     boot_ok("GDT loaded, IDT installed (256 gates), 8259 PIC remapped");
     boot_ok("PS/2 keyboard (IRQ1), COM1 (IRQ4) routed through the interrupt registry");

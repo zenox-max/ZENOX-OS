@@ -58,6 +58,13 @@ security are verified rather than asserted.
 ## Implementation standards
 
 - Validate length, range, alignment and canonicality before use.
+- User pointers cross the boundary only through `copy_from_user` /
+  `copy_to_user` (`src/uaccess.c`): the range must be inside the user window
+  **and** every page must be mapped with U/S = 1 in the live address space
+  (writable for output). Never trust a pointer because it looks like a user
+  address.
+- For user-accessible mappings, U/S must be set on every page-table level, not
+  just the leaf entry.
 - Fail closed on errors; never fall back to a weaker mode silently.
 - No kernel pointer leaked to user space; no user pointer dereferenced without
   validation and SMAP-aware copies.

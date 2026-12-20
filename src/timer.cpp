@@ -255,3 +255,23 @@ bool timer_uses_tsc_deadline(void)
 {
     return g_tsc_deadline;
 }
+
+bool timer_measure_rate(uint32_t window_pit_ticks, uint32_t *apic_ticks, uint32_t *pit_ticks)
+{
+    if (!g_apic_timer || window_pit_ticks == 0) {
+        return false;
+    }
+    int v = pit_set_handler("pit-rate", pit_calibration_irq);
+    if (v < 0) {
+        return false;
+    }
+    g_pit_cal_ticks = 0;
+    const uint64_t a0 = g_ticks;
+    while (g_pit_cal_ticks < window_pit_ticks) {
+        cpu_hlt();
+    }
+    *apic_ticks = (uint32_t)(g_ticks - a0);
+    *pit_ticks = (uint32_t)g_pit_cal_ticks;
+    irq_detach(v);
+    return true;
+}

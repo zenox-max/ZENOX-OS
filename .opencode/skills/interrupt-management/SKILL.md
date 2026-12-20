@@ -24,6 +24,9 @@ the shell.
 - Docs: `docs/acpi.md`, `docs/interrupts.md`, `docs/smp.md`.
 - Context switches run in a post-EOI hook: the interrupt is acknowledged
   before the scheduler may switch away.
+- The TSS/IST infrastructure (`docs/cpu-privileges.md`) gives #DF/NMI/#MC their
+  own stacks; SYSCALL entry (`docs/syscalls.md`) keeps interrupts masked until
+  the kernel stack and frame are established.
 
 ## Engineering responsibilities
 

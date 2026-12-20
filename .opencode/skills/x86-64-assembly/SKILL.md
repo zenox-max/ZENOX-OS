@@ -85,6 +85,10 @@ transitions.
 - `thread_switch` (`src/arch/thread.asm`) must preserve every Windows x64
   callee-saved register: RBX, RBP, RDI, RSI, R12-R15. Omitting RDI/RSI once
   corrupted a live local into a trap-flag value.
+- Any assembly that executes `CPUID` must save/restore RBX: CPUID writes it
+  and RBX is callee-saved.
+- A helper that loads argument registers for a `SYSCALL` must still preserve
+  its own caller's callee-saved registers (save RDI/RSI around the call).
 - `src/arch/entry.asm` owns `zenox_entry`: it switches to the guarded kernel
   stack and tail-jumps to `kernel_main`, keeping RCX (the boot info pointer).
 - Keep RSP 16-byte aligned before every `call` into C.

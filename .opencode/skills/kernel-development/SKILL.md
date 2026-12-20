@@ -78,6 +78,9 @@ Initialization contract:
 | `src/smp.c/.h` | Processor discovery, per-CPU data, prepared AP stacks |
 | `src/thread.c/.h` | Kernel threads, preemptive scheduler, sleep, wait queues, mutexes |
 | `src/process.c/.h` | Process control blocks, private address spaces, switching and cleanup |
+| `src/syscall.c/.h` | Syscall ABI, dispatcher, registration, initial calls |
+| `src/uaccess.c/.h` | User pointer validation and bounded copies |
+| `src/arch/syscall.asm` | SYSCALL entry/return and the register-preservation test helper |
 | `src/arch/thread.asm` | Context switch and new-thread bootstrap |
 | `src/arch/fault.asm` | Probe context save/restore, guarded read/write/exec |
 | `src/console.c/.h` | framebuffer terminal + COM1 mirror, `kprintf`/`ksnprintf`, status bar |

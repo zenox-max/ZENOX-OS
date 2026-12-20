@@ -337,7 +337,7 @@ def main():
         check("mem reports allocator statistics", "Physical memory" in out and "Conventional RAM" in out and "Free" in out)
 
         out = run_cmd("uptime")
-        check("uptime works", "Uptime" in out and "PIT ticks" in out)
+        check("uptime works", "Uptime" in out and "timer ticks" in out)
 
         out = run_cmd("date")
         check("RTC date plausible", re.search(r"CMOS RTC \(UTC\): 20\d\d-\d\d-\d\d \d\d:\d\d:\d\d", out) is not None)

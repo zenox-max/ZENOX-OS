@@ -9,6 +9,7 @@
 #include "apic.h"
 #include "irq.h"
 #include "smp.h"
+#include "thread.h"
 #include "timer.h"
 #include "cpu.h"
 #include "io.h"
@@ -47,6 +48,7 @@ static int cmd_memmap(int argc, char **argv);
 static int cmd_acpi(int argc, char **argv);
 static int cmd_irq(int argc, char **argv);
 static int cmd_cpus(int argc, char **argv);
+static int cmd_threads(int argc, char **argv);
 static int cmd_poweroff(int argc, char **argv);
 static int cmd_reboot(int argc, char **argv);
 static int cmd_selftest(int argc, char **argv);
@@ -65,6 +67,7 @@ static const cmd_t g_cmds[] = {
     { "acpi",     NULL,   "ACPI tables and discovered hardware topology",  cmd_acpi     },
     { "irq",      NULL,   "Interrupt controller, vector registry, latency", cmd_irq      },
     { "cpus",     NULL,   "Processor topology from the MADT",              cmd_cpus     },
+    { "threads",  NULL,   "Kernel thread table and context switches",      cmd_threads  },
     { "poweroff", "off",  "Power off the machine via ACPI",               cmd_poweroff },
     { "reboot",   NULL,   "Reset the machine",                            cmd_reboot   },
     { "selftest", NULL,   "Run the kernel self-test suite",               cmd_selftest },
@@ -528,6 +531,31 @@ static int cmd_cpus(int argc, char **argv)
     return 0;
 }
 
+static int cmd_threads(int argc, char **argv)
+{
+    (void)argc;
+    (void)argv;
+    static const char *const states[] = {
+        "unused", "ready", "running", "blocked", "sleeping", "dead"
+    };
+    kprintf("\n");
+    con_set_color(ZX_COLOR_ACCENT);
+    kprintf("Kernel threads\n");
+    con_reset_color();
+    kprintf("  id  name              state      switches   stack top\n");
+    for (uint32_t i = 0; i < THREAD_MAX; i++) {
+        const thread_t *t = thread_at(i);
+        if (t->state == THREAD_UNUSED) {
+            continue;
+        }
+        kprintf("  %2u  %-16s  %-8s  %8llu   %p\n", (unsigned)t->id, t->name,
+                states[t->state], (unsigned long long)t->switches,
+                (void *)(uintptr_t)t->stack_top);
+    }
+    kprintf("  %llu context switches total\n", (unsigned long long)thread_switches());
+    return 0;
+}
+
 static int cmd_memmap(int argc, char **argv)
 {
     (void)argc;
@@ -586,7 +614,7 @@ static int cmd_uptime(int argc, char **argv)
     uint64_t secs = ticks / TIMER_HZ;
     uint64_t ms = (ticks % TIMER_HZ) * (1000u / TIMER_HZ);
     uint64_t khz = timer_tsc_khz();
-    kprintf("Uptime : %02llu:%02llu:%02llu.%03llu  (%llu PIT ticks at %u Hz)\n",
+    kprintf("Uptime : %02llu:%02llu:%02llu.%03llu  (%llu timer ticks at %u Hz)\n",
             (unsigned long long)(secs / 3600u), (unsigned long long)((secs / 60u) % 60u),
             (unsigned long long)(secs % 60u), (unsigned long long)ms,
             (unsigned long long)ticks, (unsigned)TIMER_HZ);
@@ -1045,6 +1073,82 @@ static void test_protection(void)
     test_report(fails == 0, "memory protection + fault recovery", detail);
 }
 
+static volatile uint64_t g_coop_counter;
+static volatile uint32_t g_coop_done;
+static volatile int g_guard_release;
+
+static void coop_worker(void *arg)
+{
+    (void)arg;
+    for (int i = 0; i < 5; i++) {
+        g_coop_counter++;
+        thread_yield();
+    }
+    g_coop_done++;
+}
+
+static void guard_worker(void *arg)
+{
+    (void)arg;
+    while (!g_guard_release) {
+        thread_yield();
+    }
+    g_coop_done++;
+}
+
+static void test_threads(void)
+{
+    bool ok = true;
+    const uint64_t switches_before = thread_switches();
+
+    g_coop_counter = 0;
+    g_coop_done = 0;
+    thread_t *a = thread_create("worker-a", coop_worker, NULL);
+    thread_t *b = thread_create("worker-b", coop_worker, NULL);
+    if (!a || !b) {
+        ok = false;
+    }
+    for (int i = 0; i < 200 && g_coop_done < 2; i++) {
+        thread_yield();
+    }
+    if (g_coop_done != 2 || g_coop_counter != 10) {
+        ok = false;
+    }
+
+    /* A live thread's guard page is unmapped and attributed to its owner. */
+    g_coop_done = 0;
+    g_guard_release = 0;
+    thread_t *guard_thread = thread_create("guard-test", guard_worker, NULL);
+    if (!guard_thread) {
+        ok = false;
+    }
+    thread_yield();
+    if (guard_thread) {
+        if (!fault_probe_read(guard_thread->stack_base)) {
+            ok = false; /* guard must fault */
+        }
+        if (fault_guard_owner(guard_thread->stack_base) == NULL) {
+            ok = false;
+        }
+        g_guard_release = 1;
+        for (int i = 0; i < 100 && g_coop_done < 1; i++) {
+            thread_yield();
+        }
+    }
+
+    if (thread_switches() <= switches_before) {
+        ok = false;
+    }
+    if (thread_current()->state != THREAD_RUNNING) {
+        ok = false;
+    }
+
+    char detail[128];
+    ksnprintf(detail, sizeof(detail), "cooperative workers, %llu switches, guard page attributed",
+              (unsigned long long)thread_switches());
+    test_report(ok, "kernel threads + context switch", detail);
+}
+
 static int cmd_selftest(int argc, char **argv)
 {
     (void)argc;
@@ -1071,6 +1175,7 @@ static int cmd_selftest(int argc, char **argv)
     test_acpi();
     test_apic();
     test_smp();
+    test_threads();
 
     int cpp_failures = cpp_selftest();
     char cpp_detail[64];

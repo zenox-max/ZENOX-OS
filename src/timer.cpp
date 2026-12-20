@@ -4,22 +4,23 @@
 #include "irq.h"
 
 /*
- * Timer subsystem. The PIT channel 0 remains the fallback tick source; when the
- * local APIC is active the APIC timer (or TSC-deadline timer) drives the tick.
- * Calibration uses PIT channel 2 in polled mode, which needs no interrupts.
+ * Timer subsystem. The PIT is the reference clock and the fallback tick
+ * source; when the local APIC is active the APIC timer (periodic, or
+ * TSC-deadline one-shot when the CPU supports it) drives the tick.
+ *
+ * Calibration deliberately waits on PIT interrupts with the CPU halted: under
+ * emulation the LAPIC timer advances at a different rate while the CPU is busy
+ * than while it is idle, so a busy-wait window would mis-calibrate the period.
+ * On real hardware the rate is constant and this is equally correct.
  */
 
 namespace {
 
 constexpr uint16_t kPitChannel0 = 0x40;
-constexpr uint16_t kPitChannel2 = 0x42;
 constexpr uint16_t kPitCommand = 0x43;
-constexpr uint16_t kPort61 = 0x61;
 constexpr uint32_t kPitBaseHz = 1193182u;
-constexpr uint8_t kPitMode3Binary = 0x36; /* ch0, lobyte/hibyte, mode 3, binary */
-constexpr uint8_t kPitMode0Binary = 0xB0; /* ch2, lobyte/hibyte, mode 0, binary */
-constexpr uint32_t kCalibrationPitTicks = 47728; /* ~40 ms at 1.193182 MHz */
-constexpr uint32_t kCalibrationMs = 40;
+constexpr uint8_t kPitMode2Binary = 0x34; /* ch0, lobyte/hibyte, mode 2, binary */
+constexpr uint32_t kCalibrationTicks = 10; /* 10 PIT ticks = 100 ms */
 constexpr uint8_t kApicTimerVector = IRQ_VECTOR_LAPIC_TIMER;
 
 volatile uint64_t g_ticks;
@@ -30,23 +31,11 @@ bool     g_tsc_deadline;
 uint64_t g_tsc_per_tick;
 uint64_t g_next_tsc;
 
-/* ~10 ms (or the requested span) busy wait on PIT channel 2, no IRQs. */
-void pit_delay_ticks(uint32_t ticks)
+void wait_pit_ticks(uint32_t ticks)
 {
-    if (ticks == 0) {
-        ticks = 1;
-    }
-    if (ticks > 0xFFFF) {
-        ticks = 0xFFFF;
-    }
-    uint8_t p61 = inb(kPort61);
-    outb(kPort61, (uint8_t)(p61 & ~0x03u));       /* gate low, speaker off */
-    outb(kPitCommand, kPitMode0Binary);
-    outb(kPitChannel2, (uint8_t)(ticks & 0xFFu));
-    outb(kPitChannel2, (uint8_t)((ticks >> 8) & 0xFFu));
-    outb(kPort61, (uint8_t)((p61 & ~0x02u) | 0x01u)); /* gate high: start counting */
-    while ((inb(kPort61) & 0x20u) == 0u) {
-        /* wait for channel 2 output to go high (count reached zero) */
+    const uint64_t start = timer_ticks();
+    while (timer_ticks() - start < ticks) {
+        cpu_hlt();
     }
 }
 
@@ -61,15 +50,15 @@ bool start_apic_timer(void)
     apic_timer_stop();
     apic_timer_divide(0x3); /* divide by 16 */
     apic_timer_init_count(0xFFFFFFFFu);
-    pit_delay_ticks(kCalibrationPitTicks);
-    uint32_t remaining = apic_timer_current();
+    wait_pit_ticks(kCalibrationTicks);
+    const uint32_t remaining = apic_timer_current();
     apic_timer_stop();
 
-    uint32_t elapsed = 0xFFFFFFFFu - remaining;
+    const uint32_t elapsed = 0xFFFFFFFFu - remaining;
     if (elapsed < 4000u) {
         return false;
     }
-    g_apic_counts_per_tick = elapsed / (kCalibrationMs / (1000u / TIMER_HZ));
+    g_apic_counts_per_tick = elapsed / kCalibrationTicks;
 
     if (irq_attach_vector(kApicTimerVector, "lapic-timer", timer_on_irq, IRQ_CTRL_APIC) < 0) {
         return false;
@@ -94,24 +83,31 @@ bool start_apic_timer(void)
 
 void timer_init(void)
 {
-    /* Always program PIT channel 0: fallback tick source and reference clock. */
+    /* PIT channel 0: reference clock and fallback tick source. */
     constexpr uint32_t divisor = kPitBaseHz / TIMER_HZ;
-    outb(kPitCommand, kPitMode3Binary);
+    outb(kPitCommand, kPitMode2Binary);
     outb(kPitChannel0, static_cast<uint8_t>(divisor & 0xFFu));
     outb(kPitChannel0, static_cast<uint8_t>((divisor >> 8) & 0xFFu));
     g_ticks = 0;
     g_apic_timer = false;
     g_tsc_deadline = false;
 
+    int pit_vector = irq_attach_isa(0, "pit", timer_on_irq);
+    irq_unmask_isa(0);
+
+    /* Calibration window: interrupts are enabled only for the PIT and the CPU
+     * is halted between ticks, matching the regime the timer runs in. */
+    cpu_sti();
     timer_calibrate_tsc();
 
-    if (apic_active() && start_apic_timer()) {
-        return;
+    if (apic_active()) {
+        if (start_apic_timer()) {
+            irq_detach(pit_vector); /* APIC timer owns the tick now */
+        }
     }
 
-    /* Fallback: the PIT drives IRQ0 through the 8259 PIC. */
-    irq_attach_isa(0, "pit", timer_on_irq);
-    irq_unmask_isa(0);
+    cpu_cli();
+    g_ticks = 0;
 }
 
 void timer_on_irq(void)
@@ -147,9 +143,10 @@ void timer_wait_ticks(uint64_t n)
 void timer_calibrate_tsc(void)
 {
     const uint64_t t0 = rdtsc();
-    pit_delay_ticks(kCalibrationPitTicks);
+    wait_pit_ticks(kCalibrationTicks);
     const uint64_t t1 = rdtsc();
-    g_tsc_khz = (t1 - t0) / kCalibrationMs; /* cycles per millisecond == kHz */
+    /* 10 PIT ticks = 100 ms; cycles per millisecond == kHz. */
+    g_tsc_khz = (t1 - t0) / (kCalibrationTicks * 10u);
 }
 
 uint64_t timer_tsc_khz(void)

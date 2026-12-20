@@ -242,10 +242,9 @@ void exception_handler(interrupt_frame_t *frame)
                      (ec & 1u) ? "present" : "not-present",
                      (ec & 2u) ? "write" : "read",
                      (ec & 4u) ? "user" : "kernel");
-        extern uint8_t kernel_stack_guard[];
-        uint64_t guard = (uint64_t)(uintptr_t)kernel_stack_guard;
-        if (cr2 >= guard && cr2 < guard + PAGE_SIZE) {
-            panic_printf("   hint       : kernel stack overflow (guard page)\r\n");
+        const char *owner = fault_guard_owner(cr2);
+        if (owner) {
+            panic_printf("   hint       : guard page hit (%s) - stack overflow likely\r\n", owner);
         }
     }
 

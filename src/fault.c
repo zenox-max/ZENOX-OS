@@ -38,6 +38,60 @@ static uint64_t g_last_address;
 static uint64_t g_last_error;
 static uint64_t g_recoveries;
 
+#define FAULT_MAX_GUARDS 24
+typedef struct {
+    uint64_t addr;
+    uint64_t size;
+    const char *owner;
+} guard_entry_t;
+
+static guard_entry_t g_guards[FAULT_MAX_GUARDS];
+
+void fault_register_guard(uint64_t addr, uint64_t size, const char *owner)
+{
+    if (addr == 0 || size == 0) {
+        return;
+    }
+    for (uint32_t i = 0; i < FAULT_MAX_GUARDS; i++) {
+        if (g_guards[i].addr == addr) {
+            g_guards[i].size = size;
+            g_guards[i].owner = owner;
+            return;
+        }
+    }
+    for (uint32_t i = 0; i < FAULT_MAX_GUARDS; i++) {
+        if (g_guards[i].addr == 0) {
+            g_guards[i].addr = addr;
+            g_guards[i].size = size;
+            g_guards[i].owner = owner;
+            return;
+        }
+    }
+}
+
+void fault_unregister_guard(uint64_t addr)
+{
+    for (uint32_t i = 0; i < FAULT_MAX_GUARDS; i++) {
+        if (g_guards[i].addr == addr) {
+            g_guards[i].addr = 0;
+            g_guards[i].size = 0;
+            g_guards[i].owner = NULL;
+            return;
+        }
+    }
+}
+
+const char *fault_guard_owner(uint64_t addr)
+{
+    for (uint32_t i = 0; i < FAULT_MAX_GUARDS; i++) {
+        if (g_guards[i].addr != 0 && addr >= g_guards[i].addr &&
+            addr < g_guards[i].addr + g_guards[i].size) {
+            return g_guards[i].owner;
+        }
+    }
+    return NULL;
+}
+
 bool fault_recover(interrupt_frame_t *frame)
 {
     if (!g_fault_ctx.active) {

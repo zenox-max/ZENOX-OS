@@ -859,6 +859,7 @@ const char *vfs_error_name(int err)
     case VFS_EFAULT:    return "bad address";
     case VFS_ENOSPC:    return "no space";
     case VFS_EXDEV:     return "cross-device";
+    case VFS_ENOEXEC:   return "not an executable";
     default:            return "unknown";
     }
 }

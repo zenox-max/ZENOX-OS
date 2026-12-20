@@ -23,6 +23,10 @@ execution model without breaking interrupts or memory safety.
 - Ring 3 (M4 stage 5): static ELF64 loading, a validated IRETQ transition,
   user processes with their own stacks, ring-3 faults contained as process
   termination, and automatic reaping after the owning thread dies.
+- Executables are loaded from the VFS (`process_spawn_path`): open, size
+  bound (256 KiB), full read into a bounded kernel buffer, `elf_validate`,
+  then the existing loader/process path; every failure path frees its buffer
+  and rolls back pages.
 - PMM and heap critical sections disable interrupts, so preemption cannot
   corrupt allocator state.
 - Verified: 21/21 boot checks and 25/25 self-tests across ESP, ISO, 2 GiB,

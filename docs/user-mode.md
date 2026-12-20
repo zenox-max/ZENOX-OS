@@ -126,6 +126,30 @@ frees every page it mapped.
 - The PMM free-page count returns to its baseline after all user processes are
   reaped.
 
+## Executables from the VFS (M6.1)
+
+`process_spawn_path(path, name, mode, probe)` loads a real ELF64 file instead
+of an embedded image:
+
+1. `vfs_open(path)` - rejects missing files (`VFS_ENOENT`), directories
+   (`VFS_EINVAL`).
+2. Size checks: empty files are `VFS_ENOEXEC`, files above 256 KiB are
+   `VFS_ENOMEM` (bounded kernel allocation).
+3. The whole file is read into a kernel heap buffer (bounded, freed on every
+   path) with partial-read handling.
+4. `elf_validate` runs before spawning: any malformed header, segment or entry
+   point returns `VFS_ENOEXEC` without touching the process table.
+5. `process_spawn_user` loads the image into a fresh address space and starts
+   the ring-3 thread; on failure the loader rolls back its pages.
+
+Shell commands: `init` mounts the root filesystem and runs `/INIT.ELF`; `run
+<path>` runs any executable path. The embedded `hello.elf` remains a kernel
+test image only - the init process is no longer embedded.
+
+Verified: `/HELLO.ELF` from FAT executes in ring 3; missing, empty, garbage,
+truncated, bad-entry, directory and oversized files are rejected; 20 failed
+loads leave the PMM free-page count exactly unchanged.
+
 ## Known limitations
 
 - No `fork`/`exec`, no argv/environment, no file-descriptor table, no signals,

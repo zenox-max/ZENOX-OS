@@ -15,7 +15,7 @@ and is not in this repository yet.
 Verified on this machine (QEMU + OVMF, q35):
 
 - Boots from a FAT ESP directory **and** from a generated UEFI ISO.
-- Boot integration test: **22/22 checks passed** at 256 MiB, 2048 MiB and
+- Boot integration test: **24/24 checks passed** at 256 MiB, 2048 MiB and
   5120 MiB, with SMP topology and `-cpu max` variants.
 - Kernel self-tests: **35/35 passed** (including ring-3 user processes,
   preemption, stress/soak, ACPI, APIC, paging, protection, virtio-blk,
@@ -29,8 +29,8 @@ Verified on this machine (QEMU + OVMF, q35):
   parsing, a VFS, FAT12/16/32 read/write, per-process file descriptors, file
   syscalls, and a ring-3 init process with verified same-image reboot
   persistence.
-- Interactive shell with line editing, history, tab completion and 21 commands:
-  `help about clear cpu date echo logo mem memmap acpi irq cpus threads procs block pci init poweroff reboot selftest uptime`.
+- Interactive shell with line editing, history, tab completion and 23 commands:
+  `help about clear cpu date echo logo mem memmap acpi irq cpus threads procs block pci init run rename poweroff reboot selftest uptime`.
 - Block storage: PCI enumeration and a virtio-blk driver over the modern
   virtio-pci MMIO interface, with a generic validated block layer.
 - Not yet present: networking, desktop.

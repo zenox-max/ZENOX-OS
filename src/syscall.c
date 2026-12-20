@@ -112,6 +112,7 @@ static uint64_t zx_error(int vfs_err)
     case VFS_EFAULT:    return (uint64_t)ZX_ERR(ZX_EFAULT);
     case VFS_EEXIST:    return (uint64_t)ZX_ERR(ZX_EEXIST);
     case VFS_EXDEV:     return (uint64_t)ZX_ERR(ZX_EXDEV);
+    case VFS_ENOEXEC:   return (uint64_t)ZX_ERR(ZX_ENOEXEC);
     case VFS_ENOTEMPTY: return (uint64_t)ZX_ERR(ZX_ENOTEMPTY);
     default:            return (uint64_t)ZX_ERR(ZX_ENOSYS);
     }

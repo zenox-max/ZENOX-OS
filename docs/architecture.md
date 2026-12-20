@@ -57,7 +57,7 @@ kernel                src/kernel.c      zenox_entry(), init order
 | Processes | `process.c/.h` | PCBs, private address spaces, switching, ownership and cleanup |
 | Syscalls | `syscall.c/.h`, `arch/syscall.asm` | ABI, dispatcher, SYSCALL/SYSRET entry and return |
 | User access | `uaccess.c/.h` | User pointer validation and bounded copies |
-| ELF / user mode | `elf.c/.h`, `arch/usermode.asm`, `arch/user_elf.asm`, `user/` | ELF64 validation and loading, ring-3 entry, embedded user program |
+| ELF / user mode | `elf.c/.h`, `arch/usermode.asm`, `arch/user_elf.asm`, `user/` | ELF64 validation and loading, ring-3 entry, executables loaded from the VFS (M6.1) |
 | PCI | `pci.c/.h` | Config space, device enumeration, BAR sizing and mapping |
 | Block layer | `block.c/.h` | Device registry, request validation, accounting |
 | virtio-blk | `virtio_blk.c/.h` | Virtio PCI transport, virtqueue, DMA read/write requests |

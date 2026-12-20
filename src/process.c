@@ -1,5 +1,6 @@
 #include "process.h"
 #include "elf.h"
+#include "vfs.h"
 #include "memory.h"
 #include "thread.h"
 #include "io.h"
@@ -235,6 +236,66 @@ static void user_trampoline(void *arg)
     process_enter(p);
     enter_user_mode(p->entry, p->stack_top - 8, p->mode, p->probe, p->aux);
     __builtin_unreachable();
+}
+
+#define PROCESS_EXEC_MAX_BYTES (256u * 1024u)
+
+int process_spawn_path(const char *path, const char *name, uint64_t mode,
+                       uint64_t probe, uint64_t *canary_out)
+{
+    if (path == NULL) {
+        return VFS_EINVAL;
+    }
+    vfs_file_t *file = NULL;
+    int rc = vfs_open(path, &file);
+    if (rc != VFS_OK) {
+        return rc;
+    }
+    if (file->dentry == NULL || file->dentry->inode == NULL ||
+        (file->dentry->inode->mode & VFS_MODE_DIR) != 0) {
+        vfs_close(file);
+        return VFS_EINVAL;
+    }
+    const uint64_t size = file->dentry->inode->size;
+    if (size == 0) {
+        vfs_close(file);
+        return VFS_ENOEXEC;
+    }
+    if (size > PROCESS_EXEC_MAX_BYTES) {
+        vfs_close(file);
+        return VFS_ENOMEM;
+    }
+    uint8_t *image = (uint8_t *)kmalloc((size_t)size);
+    if (image == NULL) {
+        vfs_close(file);
+        return VFS_ENOMEM;
+    }
+    size_t total = 0;
+    while (total < size) {
+        size_t got = 0;
+        rc = vfs_read(file, image + total, (size_t)(size - total), &got);
+        if (rc != VFS_OK || got == 0) {
+            if (rc == VFS_OK) {
+                rc = VFS_EIO;
+            }
+            break;
+        }
+        total += got;
+    }
+    vfs_close(file);
+    if (rc != VFS_OK || total != size) {
+        kfree(image);
+        return rc != VFS_OK ? rc : VFS_EIO;
+    }
+
+    elf_info_t info;
+    if (elf_validate(image, (size_t)size, &info) != ELF_OK) {
+        kfree(image);
+        return VFS_ENOEXEC;
+    }
+    const bool ok = process_spawn_user(name, image, (size_t)size, mode, probe, canary_out);
+    kfree(image);
+    return ok ? VFS_OK : VFS_ENOMEM;
 }
 
 bool process_spawn_user(const char *name, const void *elf, size_t size,

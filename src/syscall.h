@@ -33,6 +33,7 @@ extern "C" {
 #define ZX_ENOMEM   12
 #define ZX_EBUSY    16
 #define ZX_EEXIST   17
+#define ZX_ENOEXEC   8
 #define ZX_EXDEV    18
 #define ZX_ENOTDIR  20
 #define ZX_EMFILE   24

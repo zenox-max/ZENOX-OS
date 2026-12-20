@@ -62,6 +62,11 @@ void process_stats(uint64_t *created, uint64_t *exited, uint64_t *switches);
 bool process_spawn_user(const char *name, const void *elf, size_t size,
                         uint64_t mode, uint64_t probe, uint64_t *canary_out);
 
+/* Loads an executable file through the VFS and runs it. Returns VFS_OK or
+ * VFS_ENOENT / VFS_EINVAL / VFS_ENOEXEC / VFS_ENOMEM / VFS_EIO. */
+int  process_spawn_path(const char *path, const char *name, uint64_t mode,
+                        uint64_t probe, uint64_t *canary_out);
+
 void process_record_exit(process_t *p, uint64_t status);
 uint32_t process_exit_record_count(void);
 const process_exit_record_t *process_exit_record(uint32_t index);

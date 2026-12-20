@@ -63,6 +63,7 @@ static int cmd_block(int argc, char **argv);
 static int cmd_pci(int argc, char **argv);
 static int cmd_init(int argc, char **argv);
 static int cmd_rename(int argc, char **argv);
+static int cmd_run(int argc, char **argv);
 static int cmd_poweroff(int argc, char **argv);
 static int cmd_reboot(int argc, char **argv);
 static int cmd_selftest(int argc, char **argv);
@@ -87,6 +88,7 @@ static const cmd_t g_cmds[] = {
     { "pci",      NULL,   "PCI devices, BARs and sizes",                     cmd_pci      },
     { "init",     NULL,   "Mount the root filesystem and launch init",       cmd_init     },
     { "rename",   NULL,   "Rename or move a file or directory",              cmd_rename   },
+    { "run",      NULL,   "Load and run an ELF64 executable from the VFS",   cmd_run      },
     { "poweroff", "off",  "Power off the machine via ACPI",               cmd_poweroff },
     { "reboot",   NULL,   "Reset the machine",                            cmd_reboot   },
     { "selftest", NULL,   "Run the kernel self-test suite",               cmd_selftest },
@@ -629,14 +631,27 @@ static int cmd_init(int argc, char **argv)
             return 1;
         }
     }
-    extern const uint8_t user_init_start[];
-    extern const uint8_t user_init_end[];
-    const size_t size = (size_t)(user_init_end - user_init_start);
-    if (!process_spawn_user("init", user_init_start, size, 0, 0, NULL)) {
-        kprintf("init: spawn failed\n");
+    int rc = process_spawn_path("/INIT.ELF", "init", 0, 0, NULL);
+    if (rc != VFS_OK) {
+        kprintf("init: %s (/INIT.ELF)\n", vfs_error_name(rc));
         return 1;
     }
     kprintf("init: launched\n");
+    return 0;
+}
+
+static int cmd_run(int argc, char **argv)
+{
+    if (argc != 2) {
+        kprintf("usage: run <elf-path>\n");
+        return 1;
+    }
+    int rc = process_spawn_path(argv[1], "exec", 0, 0, NULL);
+    if (rc != VFS_OK) {
+        kprintf("run: %s (%s)\n", vfs_error_name(rc), argv[1]);
+        return 1;
+    }
+    kprintf("run: launched %s\n", argv[1]);
     return 0;
 }
 
@@ -4250,6 +4265,141 @@ static void test_fs_stress(void)
     }
     test_report(fails == 0, "filesystem stress + integrity", detail);
 }
+static void test_vfs_exec(void)
+{
+    unsigned fails = 0;
+    partition_table_t gpt;
+    vfs_file_t *f = NULL;
+    mem_stats_t m0, m1;
+
+    if (partition_scan(block_get(1), &gpt) != PART_OK || gpt.count < 3) {
+        test_report(false, "ELF execution from VFS", "GPT fixture unusable");
+        return;
+    }
+    if (vfs_mount_count() == 0 && vfs_mount(&gpt.parts[1].dev, "/", "fat") != VFS_OK) {
+        test_report(false, "ELF execution from VFS", "cannot mount FAT16 root");
+        return;
+    }
+
+    wait_threads_idle();
+    pmm_stats(&m0);
+
+    /* A real ELF64 file on FAT executes in ring 3 (mode 5 exits immediately). */
+    uint32_t rec = process_exit_record_count();
+    if (process_spawn_path("/HELLO.ELF", "vfs-exec", 5, 0, NULL) != VFS_OK) fails |= 1u << 0;
+    if (!wait_exit_records(rec + 1, 300) || !record_is_normal(process_exit_record(rec))) {
+        fails |= 1u << 0;
+    }
+
+    /* Missing file. */
+    if (process_spawn_path("/MISSING.ELF", "x", 0, 0, NULL) != VFS_ENOENT) fails |= 1u << 1;
+
+    /* Empty file. */
+    if (vfs_open_flags("/EMPTY.ELF", VFS_O_RDWR | VFS_O_CREAT | VFS_O_TRUNC, &f) == VFS_OK) {
+        vfs_close(f);
+    }
+    if (process_spawn_path("/EMPTY.ELF", "x", 0, 0, NULL) != VFS_ENOEXEC) fails |= 1u << 2;
+
+    /* Garbage header. */
+    static const uint8_t garbage[64] = { 0x7F, 'E', 'L', 'F', 1, 2, 3, 4 };
+    if (vfs_open_flags("/BAD.ELF", VFS_O_RDWR | VFS_O_CREAT | VFS_O_TRUNC, &f) == VFS_OK) {
+        size_t w = 0;
+        vfs_write(f, garbage, sizeof(garbage), &w);
+        vfs_close(f);
+    }
+    if (process_spawn_path("/BAD.ELF", "x", 0, 0, NULL) != VFS_ENOEXEC) fails |= 1u << 3;
+
+    /* Truncated but valid-prefix ELF. */
+    uint8_t head[512];
+    size_t hlen = 0;
+    if (vfs_open("/HELLO.ELF", &f) == VFS_OK) {
+        vfs_read(f, head, sizeof(head), &hlen);
+        vfs_close(f);
+    }
+    if (vfs_open_flags("/TRUNC.ELF", VFS_O_RDWR | VFS_O_CREAT | VFS_O_TRUNC, &f) == VFS_OK) {
+        size_t w = 0;
+        vfs_write(f, head, hlen, &w);
+        vfs_close(f);
+    }
+    if (process_spawn_path("/TRUNC.ELF", "x", 0, 0, NULL) != VFS_ENOEXEC) fails |= 1u << 4;
+
+    /* Invalid entry point (patched e_entry = 0). */
+    {
+        vfs_file_t *src = NULL;
+        if (vfs_open("/HELLO.ELF", &src) == VFS_OK) {
+            size_t size = (size_t)src->dentry->inode->size;
+            uint8_t *img = (uint8_t *)kmalloc(size);
+            size_t total = 0;
+            if (img) {
+                while (total < size) {
+                    size_t got = 0;
+                    if (vfs_read(src, img + total, size - total, &got) != VFS_OK || got == 0) break;
+                    total += got;
+                }
+            }
+            vfs_close(src);
+            if (img && total == size) {
+                memset(img + 24, 0, 8);
+                if (vfs_open_flags("/BADENTRY.ELF", VFS_O_RDWR | VFS_O_CREAT | VFS_O_TRUNC, &f) == VFS_OK) {
+                    size_t w = 0;
+                    vfs_write(f, img, size, &w);
+                    vfs_close(f);
+                }
+                if (process_spawn_path("/BADENTRY.ELF", "x", 0, 0, NULL) != VFS_ENOEXEC) fails |= 1u << 5;
+            } else {
+                fails |= 1u << 5;
+            }
+            kfree(img);
+        } else {
+            fails |= 1u << 5;
+        }
+    }
+
+    /* Directory is not executable. */
+    if (process_spawn_path("/DIR1", "x", 0, 0, NULL) != VFS_EINVAL) fails |= 1u << 6;
+
+    /* Size bound: 5 x 64 KiB exceeds the 256 KiB executable limit. */
+    {
+        static uint8_t chunk[65536];
+        memset(chunk, 0x90, sizeof(chunk));
+        if (vfs_open_flags("/HUGE.ELF", VFS_O_RDWR | VFS_O_CREAT | VFS_O_TRUNC, &f) == VFS_OK) {
+            size_t w = 0;
+            for (int i = 0; i < 5; i++) {
+                vfs_write(f, chunk, sizeof(chunk), &w);
+            }
+            vfs_close(f);
+        }
+        if (process_spawn_path("/HUGE.ELF", "x", 0, 0, NULL) != VFS_ENOMEM) fails |= 1u << 7;
+        (void)vfs_unlink("/HUGE.ELF");
+    }
+
+    /* Repeated failures must not leak pages or processes. */
+    const uint64_t free_before = m0.free_pages;
+    for (int i = 0; i < 10; i++) {
+        (void)process_spawn_path("/BAD.ELF", "x", 0, 0, NULL);
+        (void)process_spawn_path("/TRUNC.ELF", "x", 0, 0, NULL);
+    }
+    wait_threads_idle();
+    pmm_stats(&m1);
+    if (free_before - m1.free_pages > 4) fails |= 1u << 8;
+    if (process_count() != 1) fails |= 1u << 8;
+    if (vfs_open_files() != 0) fails |= 1u << 8;
+
+    (void)vfs_unlink("/EMPTY.ELF");
+    (void)vfs_unlink("/BAD.ELF");
+    (void)vfs_unlink("/TRUNC.ELF");
+    (void)vfs_unlink("/BADENTRY.ELF");
+
+    char detail[190];
+    if (fails == 0) {
+        ksnprintf(detail, sizeof(detail),
+                  "ELF64 from FAT ran in ring 3 (%llu free pages before, %llu after 20 failed loads), missing/empty/garbage/truncated/bad-entry/directory/oversize rejected",
+                  (unsigned long long)free_before, (unsigned long long)m1.free_pages);
+    } else {
+        ksnprintf(detail, sizeof(detail), "failure bitmask 0x%x", fails);
+    }
+    test_report(fails == 0, "ELF execution from VFS", detail);
+}
 static int cmd_selftest(int argc, char **argv)
 {
     (void)argc;
@@ -4305,6 +4455,7 @@ static int cmd_selftest(int argc, char **argv)
     test_fsck();
     test_vfs_hardening();
     test_fs_stress();
+    test_vfs_exec();
 
     int cpp_failures = cpp_selftest();
     char cpp_detail[64];

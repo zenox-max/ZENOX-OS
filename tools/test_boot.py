@@ -369,6 +369,9 @@ def main():
         out = run_cmd("procs")
         check("procs reports process table", "Processes" in out and "address-space switches" in out)
 
+        out = run_cmd("run")
+        check("run command reports usage", "usage" in out)
+
         out = run_cmd("rename")
         check("rename command reports usage", "usage" in out)
 

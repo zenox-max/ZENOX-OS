@@ -534,6 +534,13 @@ def build_all(build_dir, force=False):
         f.add_file("/EMPTY.TXT", b"")
         f.add_file("/A Long File Name.txt", ("long %d\n" % kind).encode())
         f.add_file("/BIG.BIN", bytes(((i * 7 + 3) & 0xFF) for i in range(5000)))
+        # Executables for the VFS-loading tests (built before fixtures are made).
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        for exe in ("hello.elf", "init.elf"):
+            exe_path = os.path.join(root, "build", "user", exe)
+            if os.path.exists(exe_path):
+                with open(exe_path, "rb") as fh:
+                    f.add_file("/" + exe.upper(), fh.read())
         return f.save()
 
     fat12 = fat_image(12, 2880)                             # 1.44 MiB

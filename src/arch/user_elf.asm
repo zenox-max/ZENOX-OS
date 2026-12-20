@@ -18,8 +18,3 @@ user_elf_end:
 user_elf_size:
     dq user_elf_end - user_elf_start
 
-global user_init_start
-global user_init_end
-user_init_start:
-    incbin "build/user/init.elf"
-user_init_end:

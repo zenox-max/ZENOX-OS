@@ -216,10 +216,25 @@ Last updated: 2026-12-20
 - Documented in `docs/fat-filesystem.md`, `docs/vfs-architecture.md`,
   `docs/syscalls.md` and `docs/storage-architecture.md`.
 
+## M6.1 summary
+
+- **Executables from the VFS**: `process_spawn_path()` opens, size-checks,
+  reads and validates an ELF64 file through the VFS, then reuses the existing
+  loader/process path. Bounded 256 KiB allocation, `ENOEXEC` for malformed
+  images, `EINVAL` for directories, `ENOMEM` for oversize files.
+- The `init` command now runs `/INIT.ELF` from the mounted filesystem (the
+  embedded init image was removed) and a `run <path>` shell command executes
+  any ELF path.
+- The FAT fixtures now carry `/HELLO.ELF` and `/INIT.ELF` for testing.
+- **Tests**: real ELF from FAT executes in ring 3; missing/empty/garbage/
+  truncated/bad-entry/directory/oversize rejected; 20 failed loads leave the
+  PMM free-page count unchanged (62607 -> 62607) and no processes or files
+  open. Same-image reboot persistence still passes with init loaded from VFS.
+
 ## Build status
 
 - `.\build.ps1` - **passing**. Produces
-  `build/esp/EFI/BOOT/BOOTX64.EFI` (216,576 bytes, PE32+, EFI application,
+  `build/esp/EFI/BOOT/BOOTX64.EFI` (210,432 bytes, PE32+, EFI application,
   entry `efi_entry`), `build/user/hello.elf` (13,040 bytes),
   `build/user/init.elf` (9,112 bytes) and `build/zenox.iso` (8,624,128 bytes).
 - Toolchain: Clang 23.1.7, NASM 3.02, lld-link 23.1.7, QEMU 11.2.0, Python 3.15.
@@ -228,14 +243,14 @@ Last updated: 2026-12-20
 
 | Configuration | Result |
 |---|---|
-| ESP, 256 MiB | **23/23 boot checks**, 44/44 self-tests |
-| ISO, 256 MiB | **23/23 boot checks**, 44/44 self-tests |
-| ESP, 2048 MiB | **23/23 boot checks**, 44/44 self-tests |
-| ESP, 5120 MiB (RAM above 4 GiB) | **23/23 boot checks**, 44/44 self-tests |
-| ESP, `-smp 2` | **23/23 boot checks**, 44/44 self-tests |
-| ESP, `-cpu max` | **23/23 boot checks**, 44/44 self-tests |
+| ESP, 256 MiB | **24/24 boot checks**, 45/45 self-tests |
+| ISO, 256 MiB | **24/24 boot checks**, 45/45 self-tests |
+| ESP, 2048 MiB | **24/24 boot checks**, 45/45 self-tests |
+| ESP, 5120 MiB (RAM above 4 GiB) | **24/24 boot checks**, 45/45 self-tests |
+| ESP, `-smp 2` | **24/24 boot checks**, 45/45 self-tests |
+| ESP, `-cpu max` | **24/24 boot checks**, 45/45 self-tests |
 
-The 44 kernel self-test suites include strings, framebuffer, PMM, heap
+The 45 kernel self-test suites include strings, framebuffer, PMM, heap
 (slab/large/aligned/free/reuse/double-free), IDT (256 gates), timer rate
 accuracy (APIC vs PIT), RTC, CPUID/TSC, COM1/i8042, paging, protection and
 fault recovery, ACPI, APIC + vector registry, SMP topology, kernel threads,
@@ -247,7 +262,7 @@ lifecycle stress, concurrency soak, block storage + virtio-blk, partition tables
 file descriptors + file syscalls, file lifecycle + ENOSPC + fd limits, block flush +
 write ordering, directories (mkdir + extension), unlink + rmdir, rename (file + directory), arbitrary truncation, long file names (write path),
 filesystem integrity checker, VFS hardening, filesystem stress + integrity,
-and the C++ runtime.
+ELF execution from VFS, and the C++ runtime.
 
 ## Verified limitations
 

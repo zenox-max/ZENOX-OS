@@ -13,13 +13,13 @@ global __chkstk
 ;   rcx = gdtr, dx = code selector, r8w = data selector
 gdt_flush:
     lgdt [rcx]
-    mov ax, dx
+    movzx eax, r8w
     mov ds, ax
     mov es, ax
     mov fs, ax
     mov gs, ax
     mov ss, ax
-    movzx eax, r8w
+    movzx eax, dx
     push rax
     lea rax, [rel .reload_cs]
     push rax

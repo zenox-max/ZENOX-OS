@@ -58,7 +58,11 @@ void zenox_entry(const boot_info_t *info)
     con_set_color(ZX_COLOR_ACCENT);
     kprintf("%s v%s \"%s\"", ZENOX_NAME, ZENOX_VERSION, ZENOX_CODENAME);
     con_reset_color();
-    kprintf("  -  UEFI " ZENOX_ARCH " kernel\n\n");
+    kprintf("  -  UEFI " ZENOX_ARCH " kernel\n");
+    kprintf("       image %p, %llu KiB, firmware %s\n\n",
+            (void *)(uintptr_t)info->image_base,
+            (unsigned long long)(info->image_size / 1024u),
+            info->firmware_vendor);
 
     /* ---- display ---- */
     const zx_framebuffer_t *fb = gfx_info();

@@ -11,6 +11,8 @@ static volatile uint32_t g_rx_tail;
 
 static int g_esc_state;
 
+static void rx_byte(uint8_t b);
+
 static void rx_push(uint16_t ev)
 {
     uint32_t next = (g_rx_head + 1u) & (RXQ_SIZE - 1u);
@@ -21,8 +23,31 @@ static void rx_push(uint16_t ev)
     g_rx_head = next;
 }
 
+/* Drain every byte currently in the UART into the RX queue.
+ * The caller must prevent the IRQ handler from running concurrently. */
+static void rx_drain(void)
+{
+    while ((inb(COM1 + 5) & 0x01u) != 0u) {
+        rx_byte(inb(COM1));
+    }
+}
+
+void serial_poll(void)
+{
+    /*
+     * The 8259 does not always re-trigger a level request for IRQ4 when the
+     * UART asserts it while the handler is returning (a lost edge). Draining
+     * the FIFO from process context between events makes input lossless as
+     * long as the shell loop keeps running - and the PIT wakes it every tick.
+     */
+    uint64_t flags = irq_save();
+    rx_drain();
+    irq_restore(flags);
+}
+
 int serial_get_event(void)
 {
+    serial_poll();
     uint64_t flags = irq_save();
     if (g_rx_head == g_rx_tail) {
         irq_restore(flags);
@@ -41,7 +66,7 @@ void serial_early_init(void)
     outb(COM1 + 0, 0x01); /* divisor 1 -> 115200 baud       */
     outb(COM1 + 1, 0x00);
     outb(COM1 + 3, 0x03); /* 8 data bits, no parity, 1 stop */
-    outb(COM1 + 2, 0xC7); /* FIFO on, clear, 14-byte trigger*/
+    outb(COM1 + 2, 0xC7); /* FIFO on, clear, 14-byte trigger */
     outb(COM1 + 4, 0x0B); /* DTR, RTS, OUT2 (IRQ line gate) */
 }
 
@@ -51,6 +76,14 @@ void serial_enable_irq(void)
     g_esc_state = 0;
     (void)inb(COM1 + 5);
     (void)inb(COM1 + 0);
+    /*
+     * The 16550 asserts IRQ4 as a level. If a byte arrives between the
+     * handler's last LSR read and the EOI, an edge-triggered 8259 never sees
+     * a new rising edge and the byte is stranded. Configure IRQ4 as
+     * level-triggered through the chipset's ELCR register.
+     */
+    uint8_t elcr = inb(0x4D0);
+    outb(0x4D0, (uint8_t)(elcr | 0x10));
     outb(COM1 + 1, 0x01); /* received-data-available interrupt */
 }
 
@@ -126,8 +159,24 @@ static void rx_byte(uint8_t b)
 
 void serial_on_irq(void)
 {
-    while ((inb(COM1 + 5) & 0x01u) != 0u) {
-        uint8_t b = inb(COM1);
-        rx_byte(b);
+    /*
+     * Drain until the UART reports no pending interrupt, so the handler
+     * leaves as little as possible for the next one. Combined with
+     * serial_poll() this is robust even if an edge is lost.
+     */
+    for (;;) {
+        uint8_t iir = inb(COM1 + 2);
+        if ((iir & 0x01u) != 0u) {
+            return; /* no interrupt pending */
+        }
+        uint8_t id = (uint8_t)((iir >> 1) & 0x07u);
+        if (id == 0x02u || id == 0x04u || id == 0x06u) {
+            rx_drain();
+            if (id == 0x06u) {
+                (void)inb(COM1 + 5); /* reading LSR clears the line-status IRQ */
+            }
+        } else {
+            return;
+        }
     }
 }

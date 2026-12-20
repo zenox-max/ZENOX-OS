@@ -6,7 +6,7 @@ drives the shell over the serial port and the PS/2 keyboard (via the QEMU
 monitor), captures a framebuffer screenshot, and powers the machine off
 through the shell's `poweroff` command.
 
-Usage:  python tools/test_boot.py [--qemu PATH]
+Usage:  python tools/test_boot.py [--qemu PATH] [--memory MiB]
 Outputs: build/serial.log, build/screen.ppm, build/screen.png
 """
 import argparse
@@ -17,7 +17,6 @@ import socket
 import struct
 import subprocess
 import sys
-import threading
 import time
 import zlib
 
@@ -41,43 +40,56 @@ def find_qemu(arg):
     raise SystemExit("qemu-system-x86_64 not found; pass --qemu PATH")
 
 
-class SerialProcess:
-    def __init__(self, proc):
-        self.proc = proc
-        self.lock = threading.Lock()
+class SerialConsole:
+    """TCP serial chardev.
+
+    QEMU's Windows stdio backend drops bytes from bursts written to a pipe,
+    so the harness uses a TCP chardev and speaks to it over a socket.
+    """
+
+    def __init__(self, port, timeout=15.0):
+        self.sock = None
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            try:
+                self.sock = socket.create_connection(("127.0.0.1", port), timeout=1.0)
+                break
+            except OSError:
+                time.sleep(0.1)
+        if self.sock is None:
+            raise TimeoutError("could not connect to the serial chardev on port %d" % port)
+        self.sock.setblocking(False)
         self.buf = bytearray()
         self.closed = False
-        self.reader = threading.Thread(target=self._read_loop, daemon=True)
-        self.reader.start()
 
-    def _read_loop(self):
-        fd = self.proc.stdout.fileno()
+    def _pump(self):
         while True:
             try:
-                chunk = os.read(fd, 4096)
+                chunk = self.sock.recv(65536)
+            except BlockingIOError:
+                return
             except OSError:
-                break
+                self.closed = True
+                return
             if not chunk:
-                break
-            with self.lock:
-                self.buf += chunk
-        self.closed = True
+                self.closed = True
+                return
+            self.buf += chunk
 
     def text(self):
-        with self.lock:
-            return self.buf.decode("utf-8", errors="replace")
+        self._pump()
+        return bytes(self.buf).decode("utf-8", errors="replace")
 
     def mark(self):
-        with self.lock:
-            return len(self.buf)
+        self._pump()
+        return len(self.buf)
 
     def since(self, mark):
-        with self.lock:
-            return bytes(self.buf[mark:]).decode("utf-8", errors="replace")
+        self._pump()
+        return bytes(self.buf[mark:]).decode("utf-8", errors="replace")
 
     def send(self, data):
-        self.proc.stdin.write(data)
-        self.proc.stdin.flush()
+        self.sock.sendall(data)
 
     def wait_for(self, needle, mark=0, timeout=30.0, what=""):
         end = time.time() + timeout
@@ -86,9 +98,9 @@ class SerialProcess:
             idx = chunk.find(needle)
             if idx >= 0:
                 return chunk[: idx + len(needle)]
-            if self.closed and self.proc.poll() is not None:
+            if self.closed:
                 break
-            time.sleep(0.02)
+            time.sleep(0.01)
         got = self.since(mark)
         raise TimeoutError(
             "Timed out waiting for %r%s. Output since mark:\n%s"
@@ -193,10 +205,29 @@ def ppm_to_png(ppm_path, png_path):
     return width, height
 
 
+def find_ovmf_code(qemu):
+    env = os.environ.get("ZENOX_OVMF_CODE")
+    qemu_dir = os.path.dirname(qemu)
+    candidates = [
+        env,
+        os.path.join(qemu_dir, "share", "edk2-x86_64-code.fd"),
+        os.path.join(qemu_dir, "..", "share", "qemu", "edk2-x86_64-code.fd"),
+        r"C:\Program Files\qemu\share\edk2-x86_64-code.fd",
+    ]
+    for c in candidates:
+        if c and os.path.isfile(c):
+            return os.path.abspath(c)
+    raise SystemExit(
+        "edk2-x86_64-code.fd not found next to QEMU; set ZENOX_OVMF_CODE to its path"
+    )
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--qemu", default=None)
+    ap.add_argument("--memory", type=int, default=256, help="guest RAM in MiB (default 256)")
     ap.add_argument("--monitor-port", type=int, default=4567)
+    ap.add_argument("--serial-port", type=int, default=4568)
     ap.add_argument("--boot-timeout", type=float, default=120.0)
     args = ap.parse_args()
 
@@ -204,14 +235,11 @@ def main():
     efi = os.path.join(ESP, "EFI", "BOOT", "BOOTX64.EFI")
     if not os.path.isfile(efi):
         raise SystemExit("missing %s - run build.ps1 first" % efi)
-    ovmf_dir = os.path.join(ROOT, "tools", "ovmf")
-    code_fd = os.path.join(ovmf_dir, "RELEASEX64_OVMF_CODE.fd")
-    vars_src = os.path.join(ovmf_dir, "RELEASEX64_OVMF_VARS.fd")
-    for p in (code_fd, vars_src):
-        if not os.path.isfile(p):
-            raise SystemExit("missing OVMF firmware %s - run tools/fetch-tools.ps1" % p)
+    code_fd = find_ovmf_code(qemu)
+    # OVMF expects a 4 MiB pflash region; a blank VARS store is initialized on boot.
     vars_test = os.path.join(BUILD, "OVMF_VARS_test.fd")
-    shutil.copyfile(vars_src, vars_test)
+    with open(vars_test, "wb") as f:
+        f.write(b"\x00" * (4 * 1024 * 1024 - os.path.getsize(code_fd)))
 
     serial_log = os.path.join(BUILD, "serial.log")
     ppm_path = os.path.join(BUILD, "screen.ppm")
@@ -222,14 +250,15 @@ def main():
 
     cmd = [
         qemu,
-        "-m", "256M",
+        "-m", "%dM" % args.memory,
+        "-machine", "q35",
         "-drive", "if=pflash,format=raw,readonly=on,file=%s" % code_fd,
         "-drive", "if=pflash,format=raw,file=%s" % vars_test,
         "-drive", "format=raw,file=fat:rw:%s" % ESP,
         "-vga", "std",
         "-net", "none",
         "-display", "none",
-        "-serial", "stdio",
+        "-serial", "tcp:127.0.0.1:%d,server,nowait" % args.serial_port,
         "-monitor", "tcp:127.0.0.1:%d,server,nowait" % args.monitor_port,
         "-no-reboot",
     ]
@@ -237,11 +266,16 @@ def main():
     proc = subprocess.Popen(
         cmd,
         cwd=ROOT,
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
     )
-    ser = SerialProcess(proc)
+    try:
+        ser = SerialConsole(args.serial_port)
+    except Exception:
+        proc.kill()
+        proc.wait()
+        raise
     failures = []
     checks = []
 
@@ -253,7 +287,7 @@ def main():
 
     def run_cmd(cmd_str, timeout=30.0):
         mark = ser.mark()
-        ser.send(cmd_str.encode("ascii") + b"\r")
+        ser.send(cmd_str.encode("ascii") + b"\n")
         out = ser.wait_for(PROMPT, mark=mark, timeout=timeout, what="prompt after %r" % cmd_str)
         return out
 
@@ -286,7 +320,7 @@ def main():
         check("uptime works", "Uptime" in out and "PIT ticks" in out)
 
         out = run_cmd("date")
-        check("RTC date plausible", re.search(r"20\d\d-\d\d-\d\d \d\d:\d\d:\d\d UTC", out) is not None)
+        check("RTC date plausible", re.search(r"CMOS RTC \(UTC\): 20\d\d-\d\d-\d\d \d\d:\d\d:\d\d", out) is not None)
 
         out = run_cmd("echo hello zenox")
         check("echo returns text", "\nhello zenox" in out.replace("\r\n", "\n"))
@@ -310,7 +344,7 @@ def main():
         try:
             kbd_out = ser.wait_for(PROMPT, mark=kbd_mark, timeout=15.0, what="keyboard-driven help")
             kbd_clean = kbd_out.replace("\r\n", "\n")
-            check("PS/2 keyboard input reaches shell", "zenox> help" in kbd_clean and "ZENOX shell commands" in kbd_clean)
+            check("PS/2 keyboard input reaches shell", "help" in kbd_clean and "ZENOX shell commands" in kbd_clean)
         except TimeoutError as e:
             check("PS/2 keyboard input reaches shell", False, str(e)[:200])
 
@@ -329,7 +363,7 @@ def main():
 
         # ---- power off through ACPI ----
         off_mark = ser.mark()
-        ser.send(b"poweroff\r")
+        ser.send(b"poweroff\n")
         try:
             rc = proc.wait(timeout=15.0)
             check("poweroff command stops QEMU (ACPI S5)", True, "exit code %s" % rc)

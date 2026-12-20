@@ -9,6 +9,16 @@ Storage turns ZenoxOS from a demo into a usable system: configuration,
 themes, applications and user data must survive reboots and power loss. Every
 byte read from removable media is untrusted.
 
+## Current ZenoxOS implementation (M5 Stage 1)
+
+- `src/block.h` exposes `block_device_t` with sector size/count and read/write
+  callbacks. Requests are validated for count (1..128 sectors), LBA overflow
+  and range before reaching a driver.
+- Buffers must be kernel memory; user data is copied into kernel buffers by a
+  higher layer, never handed to a block driver.
+- The only driver is virtio-blk. There is no partition table, VFS or
+  filesystem yet, so filesystem code must not assume one exists.
+
 ## Engineering responsibilities
 
 - Define the block-device interface and the I/O request path.

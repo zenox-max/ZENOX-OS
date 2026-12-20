@@ -58,6 +58,9 @@ kernel                src/kernel.c      zenox_entry(), init order
 | Syscalls | `syscall.c/.h`, `arch/syscall.asm` | ABI, dispatcher, SYSCALL/SYSRET entry and return |
 | User access | `uaccess.c/.h` | User pointer validation and bounded copies |
 | ELF / user mode | `elf.c/.h`, `arch/usermode.asm`, `arch/user_elf.asm`, `user/` | ELF64 validation and loading, ring-3 entry, embedded user program |
+| PCI | `pci.c/.h` | Config space, device enumeration, BAR sizing and mapping |
+| Block layer | `block.c/.h` | Device registry, request validation, accounting |
+| virtio-blk | `virtio_blk.c/.h` | Virtio PCI transport, virtqueue, DMA read/write requests |
 | CPU | `cpu.c/.h`, `arch/isr.asm`, `arch/cpu.asm`, `arch/entry.asm` | Descriptor tables, stack, PIC, ISR dispatch, panic |
 | Timer | `timer.c/.h` | PIT 100 Hz tick, TSC calibration |
 | Keyboard | `keyboard.c/.h` | PS/2 scan code set 1 to ASCII, IRQ1 ring |
@@ -124,9 +127,12 @@ Details and the M4 release audit: `docs/interrupts.md`, `docs/acpi.md`,
 ## I/O model
 
 - Port I/O for the PIC, PIT, PS/2, UART and CMOS.
-- MMIO for the GOP framebuffer and the LAPIC/I-O APIC pages (mapped read/write,
-  non-executable, after paging is enabled). Cache attributes come from the
-  firmware MTRR/PAT configuration.
+- MMIO for the GOP framebuffer, the LAPIC/I-O APIC pages and virtio PCI BARs
+  (mapped read/write, non-executable, after paging is enabled). Cache
+  attributes come from the firmware MTRR/PAT configuration.
+- Block storage through virtio-blk (DMA buffers are kernel memory validated
+  against the live page tables; completions are polled with a timeout). See
+  `docs/storage-architecture.md` and `docs/virtio-blk.md`.
 - Polled transmit for serial output, interrupt-driven receive with a polled
   fallback drain.
 - No DMA, no PCI enumeration, no storage or network yet.

@@ -26,9 +26,11 @@ Verified on this machine (QEMU + OVMF, q35):
   a documented 8259 PIC fallback, an APIC timer tick, preemptive kernel
   threads with sleep/wait queues/mutexes, private process address spaces, and
   ring-3 user processes loaded from a static ELF64.
-- Interactive shell with line editing, history, tab completion and 18 commands:
-  `help about clear cpu date echo logo mem memmap acpi irq cpus threads procs poweroff reboot selftest uptime`.
-- Not yet present: storage, networking, desktop.
+- Interactive shell with line editing, history, tab completion and 20 commands:
+  `help about clear cpu date echo logo mem memmap acpi irq cpus threads procs block pci poweroff reboot selftest uptime`.
+- Block storage: PCI enumeration and a virtio-blk driver over the modern
+  virtio-pci MMIO interface, with a generic validated block layer.
+- Not yet present: filesystems, networking, desktop.
 
 See [PROJECT_STATUS.md](PROJECT_STATUS.md) for the detailed, evidence-based
 status.
@@ -110,6 +112,8 @@ build.ps1, run.ps1   build and run entry points
 - [docs/syscalls.md](docs/syscalls.md) - syscall ABI, dispatcher and user-pointer validation.
 - [docs/user-mode.md](docs/user-mode.md) - ELF loading, ring-3 transition and process lifecycle.
 - [docs/stage6-verification.md](docs/stage6-verification.md) - M4 verification, stress/soak evidence and release audit.
+- [docs/storage-architecture.md](docs/storage-architecture.md) - block layer API and driver model.
+- [docs/virtio-blk.md](docs/virtio-blk.md) - virtio-blk transport, DMA safety and disk workflow.
 - [docs/smp.md](docs/smp.md) - processor discovery and parked-AP policy.
 - [docs/cpp-freestanding-plan.md](docs/cpp-freestanding-plan.md) - decisions for the C++ foundation.
 - [docs/skills-library.md](docs/skills-library.md) - the project's OpenCode skills.

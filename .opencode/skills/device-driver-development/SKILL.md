@@ -9,6 +9,20 @@ Drivers are where ZenoxOS meets real hardware - and where most crashes and
 security bugs live. Each driver must be small, timeout-bounded, IRQ-safe and
 honest about what hardware it actually supports.
 
+## Current implementation (M5 Stage 1, verified)
+
+- PCI (`src/pci.c`): legacy 0xCF8/0xCFC config space, full bus/device/function
+  enumeration, BAR decoding and sizing (I/O, 32-bit and 64-bit memory), MMIO
+  BAR mapping through the kernel page tables, capability-list walking.
+- virtio-blk (`src/virtio_blk.c`): modern virtio-pci MMIO transport, VIRTIO 1.0
+  feature negotiation, split virtqueue, synchronous 3-descriptor requests, DMA
+  buffer validation (kernel, mapped, writable, non-user), 2 s timeout with
+  device reset, polled completions (PCI IRQ routing is not implemented).
+- Block layer (`src/block.c`): device registry, request validation and
+  separate device-error / rejected-request accounting.
+- Verified 22/22 boot checks and 31/31 self-tests across the six-configuration
+  matrix. Details: `docs/storage-architecture.md`, `docs/virtio-blk.md`.
+
 ## Engineering responsibilities
 
 - Enumerate devices: PCI/PCIe configuration space, ACPI-described platform

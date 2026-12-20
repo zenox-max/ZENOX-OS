@@ -20,6 +20,8 @@ import sys
 import time
 import zlib
 
+from make_disk import create_image, DEFAULT_SECTORS
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BUILD = os.path.join(ROOT, "build")
 ESP = os.path.join(BUILD, "esp")
@@ -250,6 +252,10 @@ def main():
     serial_log = os.path.join(BUILD, "serial.log")
     ppm_path = os.path.join(BUILD, "screen.ppm")
     png_path = os.path.join(BUILD, "screen.png")
+    disk_path = os.path.join(BUILD, "storage-test.img")
+    if os.path.exists(disk_path):
+        os.remove(disk_path)
+    create_image(disk_path, DEFAULT_SECTORS, force=True)
     for p in (ppm_path, png_path):
         if os.path.exists(p):
             os.remove(p)
@@ -279,6 +285,8 @@ def main():
         "-display", "none",
         "-serial", "tcp:127.0.0.1:%d,server,nowait" % args.serial_port,
         "-monitor", "tcp:127.0.0.1:%d,server,nowait" % args.monitor_port,
+        "-drive", "if=none,id=disk0,file=%s,format=raw" % disk_path,
+        "-device", "virtio-blk-pci,drive=disk0",
         "-no-reboot",
     ]
     print("QEMU:", qemu)
@@ -353,6 +361,9 @@ def main():
 
         out = run_cmd("procs")
         check("procs reports process table", "Processes" in out and "address-space switches" in out)
+
+        out = run_cmd("block")
+        check("block reports the virtio disk", "vblk0" in out and "sectors" in out and "virtio-blk" in out)
 
         out = run_cmd("echo hello zenox")
         check("echo returns text", "\nhello zenox" in out.replace("\r\n", "\n"))

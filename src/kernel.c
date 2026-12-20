@@ -14,6 +14,9 @@
 #include "smp.h"
 #include "thread.h"
 #include "process.h"
+#include "pci.h"
+#include "block.h"
+#include "virtio_blk.h"
 #include "syscall.h"
 #include "timer.h"
 #include "keyboard.h"
@@ -122,6 +125,9 @@ void kernel_main(const boot_info_t *info)
     boot_ok(line);
     boot_ok("W^X kernel image (RX text, RO data, RW NX bss), stack guard page armed");
 
+    pci_init();
+    block_init();
+
     if (apic_init(acpi_get())) {
         boot_ok("APIC: xAPIC + IOAPIC online, 8259 PIC masked");
     } else {
@@ -150,6 +156,17 @@ void kernel_main(const boot_info_t *info)
     irq_attach_isa(4, "com1", serial_on_irq);
     irq_unmask_isa(1);
     irq_unmask_isa(4);
+
+    if (virtio_blk_init()) {
+        ksnprintf(line, sizeof(line),
+                  "storage: virtio-blk %llu sectors (%llu MiB), queue %u, VIRTIO 1.0 over PCI MMIO",
+                  (unsigned long long)virtio_blk_capacity_sectors(),
+                  (unsigned long long)(virtio_blk_capacity_sectors() * 512u >> 20),
+                  (unsigned)virtio_blk_queue_size());
+    } else {
+        ksnprintf(line, sizeof(line), "storage: no virtio-blk device (%s)", virtio_blk_error());
+    }
+    boot_ok(line);
 
     syscall_init();
 

@@ -12,6 +12,9 @@
 #include "thread.h"
 #include "process.h"
 #include "elf.h"
+#include "block.h"
+#include "virtio_blk.h"
+#include "pci.h"
 #include "syscall.h"
 #include "timer.h"
 #include "cpu.h"
@@ -53,6 +56,8 @@ static int cmd_irq(int argc, char **argv);
 static int cmd_cpus(int argc, char **argv);
 static int cmd_threads(int argc, char **argv);
 static int cmd_procs(int argc, char **argv);
+static int cmd_block(int argc, char **argv);
+static int cmd_pci(int argc, char **argv);
 static int cmd_poweroff(int argc, char **argv);
 static int cmd_reboot(int argc, char **argv);
 static int cmd_selftest(int argc, char **argv);
@@ -73,6 +78,8 @@ static const cmd_t g_cmds[] = {
     { "cpus",     NULL,   "Processor topology from the MADT",              cmd_cpus     },
     { "threads",  NULL,   "Kernel thread table and context switches",      cmd_threads  },
     { "procs",    NULL,   "Process table and address-space switches",      cmd_procs    },
+    { "block",    NULL,   "Block devices, virtio-blk state and I/O stats",  cmd_block    },
+    { "pci",      NULL,   "PCI devices, BARs and sizes",                     cmd_pci      },
     { "poweroff", "off",  "Power off the machine via ACPI",               cmd_poweroff },
     { "reboot",   NULL,   "Reset the machine",                            cmd_reboot   },
     { "selftest", NULL,   "Run the kernel self-test suite",               cmd_selftest },
@@ -535,6 +542,61 @@ static int cmd_cpus(int argc, char **argv)
                 c->enabled ? "enabled" : "disabled",
                 c->is_bsp ? "BSP" : c->online ? "online" : "parked",
                 c->stack_top ? "prepared" : "-");
+    }
+    return 0;
+}
+
+static int cmd_block(int argc, char **argv)
+{
+    (void)argc;
+    (void)argv;
+
+    kprintf("\n");
+    con_set_color(ZX_COLOR_ACCENT);
+    kprintf("Block devices\n");
+    con_reset_color();
+    if (block_count() == 0) {
+        kprintf("  (none)\n");
+    }
+    for (uint32_t i = 0; i < block_count(); i++) {
+        block_device_t *dev = block_get(i);
+        kprintf("  %-6s %llu sectors of %u bytes (%llu MiB)%s\n", dev->name,
+                (unsigned long long)dev->sector_count, (unsigned)dev->sector_size,
+                (unsigned long long)(dev->sector_count * dev->sector_size >> 20),
+                dev->read_only ? "  read-only" : "");
+    }
+    kprintf("  virtio-blk : %s, queue %u, features 0x%llx, timeouts %llu\n",
+            virtio_blk_present() ? "present" : "absent",
+            (unsigned)virtio_blk_queue_size(), (unsigned long long)virtio_blk_features(),
+            (unsigned long long)virtio_blk_timeouts());
+    kprintf("  I/O        : %llu requests, %llu bytes, %llu device errors, %llu rejected\n",
+            (unsigned long long)block_requests(), (unsigned long long)block_bytes(),
+            (unsigned long long)block_errors(), (unsigned long long)block_rejected());
+    return 0;
+}
+
+static int cmd_pci(int argc, char **argv)
+{
+    (void)argc;
+    (void)argv;
+    kprintf("\n");
+    con_set_color(ZX_COLOR_ACCENT);
+    kprintf("PCI devices\n");
+    con_reset_color();
+    for (uint32_t i = 0; i < pci_count(); i++) {
+        const pci_device_t *d = pci_get(i);
+        kprintf("  %02x:%02x.%x  %04x:%04x  class %02x:%02x.%02x  irq %u/%u\n",
+                d->bus, d->device, d->function, d->vendor, d->dev_id,
+                d->class_code, d->subclass, d->prog_if, d->irq_line, d->irq_pin);
+        for (uint8_t bar = 0; bar < 6; bar++) {
+            if (d->bar_addr[bar] == 0) {
+                continue;
+            }
+            kprintf("      BAR%u %-4s %p  size %llu\n", bar,
+                    d->bar_is_io[bar] ? "I/O" : "mem",
+                    (void *)(uintptr_t)d->bar_addr[bar],
+                    (unsigned long long)pci_bar_size(d, bar));
+        }
     }
     return 0;
 }
@@ -2182,6 +2244,118 @@ static void test_soak(void)
     test_report(fails == 0, "concurrency soak", detail);
 }
 
+static uint8_t disk_pattern(uint64_t lba, uint64_t off)
+{
+    return (uint8_t)((lba * 37u + off) & 0xFFu);
+}
+
+static void test_storage(void)
+{
+    static uint8_t buf[BLOCK_MAX_SECTORS * 512] __attribute__((aligned(4096)));
+    static uint8_t buf2[BLOCK_MAX_SECTORS * 512] __attribute__((aligned(4096)));
+    unsigned fails = 0;
+
+    block_device_t *dev = block_get(0);
+    if (dev == NULL) {
+        test_report(true, "block storage + virtio-blk", "no block device attached (skipped)");
+        return;
+    }
+    if (dev->sector_size != 512 || dev->sector_count < 1024 || dev->read == NULL ||
+        dev->write == NULL) {
+        fails |= 1u << 0;
+    }
+
+    /* Valid read of sector 0: deterministic pattern written by make_disk.py. */
+    if (block_read(dev, 0, 1, buf) != BLOCK_OK) {
+        fails |= 1u << 1;
+    } else {
+        for (uint32_t i = 0; i < 512; i++) {
+            if (buf[i] != disk_pattern(0, i)) {
+                fails |= 1u << 1;
+                break;
+            }
+        }
+    }
+
+    /* Multiple-sector read and pattern verification. */
+    if (block_read(dev, 0, 8, buf) != BLOCK_OK) {
+        fails |= 1u << 2;
+    } else {
+        for (uint64_t lba = 0; lba < 8; lba++) {
+            for (uint32_t i = 0; i < 512; i++) {
+                if (buf[lba * 512 + i] != disk_pattern(lba, i)) {
+                    fails |= 1u << 2;
+                    break;
+                }
+            }
+        }
+    }
+
+    /* Write / read-back verification in the scratch area. */
+    const uint64_t scratch = dev->sector_count - 64;
+    for (uint32_t i = 0; i < 8 * 512; i++) {
+        buf[i] = (uint8_t)(i * 7u + 3u);
+    }
+    if (block_write(dev, scratch, 8, buf) != BLOCK_OK) {
+        fails |= 1u << 3;
+    }
+    memset(buf2, 0, 8 * 512);
+    if (block_read(dev, scratch, 8, buf2) != BLOCK_OK ||
+        memcmp(buf, buf2, 8 * 512) != 0) {
+        fails |= 1u << 3;
+    }
+
+    /* Boundary sector: the very last one. */
+    if (block_write(dev, dev->sector_count - 1, 1, buf) != BLOCK_OK ||
+        block_read(dev, dev->sector_count - 1, 1, buf2) != BLOCK_OK ||
+        memcmp(buf, buf2, 512) != 0) {
+        fails |= 1u << 4;
+    }
+
+    /* Invalid ranges and lengths are rejected before reaching the device. */
+    if (block_read(dev, dev->sector_count, 1, buf) == BLOCK_OK) fails |= 1u << 5;
+    if (block_read(dev, dev->sector_count - 1, 2, buf) == BLOCK_OK) fails |= 1u << 5;
+    if (block_read(dev, 0, 0, buf) == BLOCK_OK) fails |= 1u << 5;
+    if (block_read(dev, 0, BLOCK_MAX_SECTORS + 1, buf) == BLOCK_OK) fails |= 1u << 5;
+    if (block_read(dev, 0, 1, NULL) == BLOCK_OK) fails |= 1u << 5;
+    if (block_read(dev, ~0ull, 2, buf) == BLOCK_OK) fails |= 1u << 5;
+
+    /* Malformed requests must not touch the buffer. */
+    memset(buf, 0x5A, 4096);
+    (void)block_read(dev, dev->sector_count, 1, buf);
+    (void)block_read(dev, 0, BLOCK_MAX_SECTORS + 1, buf);
+    for (uint32_t i = 0; i < 4096; i++) {
+        if (buf[i] != 0x5A) {
+            fails |= 1u << 6;
+            break;
+        }
+    }
+
+    /* Repeated read/write cycles. */
+    for (uint32_t iter = 0; iter < 10; iter++) {
+        const uint64_t lba = scratch + 8 + iter * 4;
+        for (uint32_t i = 0; i < 4 * 512; i++) {
+            buf[i] = (uint8_t)(iter * 31u + i);
+        }
+        if (block_write(dev, lba, 4, buf) != BLOCK_OK) fails |= 1u << 7;
+        memset(buf2, 0, 4 * 512);
+        if (block_read(dev, lba, 4, buf2) != BLOCK_OK || memcmp(buf, buf2, 4 * 512) != 0) {
+            fails |= 1u << 7;
+        }
+    }
+
+    char detail[160];
+    if (fails == 0) {
+        ksnprintf(detail, sizeof(detail),
+                  "%llu sectors, %llu requests, %llu bytes, %llu rejected; read/write/boundary/repeat verified",
+                  (unsigned long long)dev->sector_count, (unsigned long long)block_requests(),
+                  (unsigned long long)block_bytes(), (unsigned long long)block_rejected());
+    } else {
+        ksnprintf(detail, sizeof(detail), "failure bitmask 0x%x", fails);
+    }
+    test_report(fails == 0, "block storage + virtio-blk", detail);
+}
+
 static int cmd_selftest(int argc, char **argv)
 {
     (void)argc;
@@ -2223,6 +2397,7 @@ static int cmd_selftest(int argc, char **argv)
     test_return_context();
     test_stress();
     test_soak();
+    test_storage();
 
     int cpp_failures = cpp_selftest();
     char cpp_detail[64];

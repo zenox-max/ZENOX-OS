@@ -18,6 +18,7 @@ Last updated: 2026-12-20
 - **M2 - paging and memory protection**: complete.
 - **M3 - platform and interrupt-controller modernization**: complete.
 - **M4 - execution model**: **complete** (kernel threads, preemptive scheduler, processes and address spaces, syscalls and privilege infrastructure, ELF loading and ring-3 user mode, Stage 6 verification).
+- **M5 - storage**: **Stage 1 complete** (block layer and virtio-blk driver); later stages awaiting authorization.
 
 ## M3 summary
 
@@ -75,26 +76,43 @@ Last updated: 2026-12-20
   automatic address-space reclamation after the owning thread dies.
   Documented in `docs/user-mode.md`.
 
+## M5 Stage 1 summary
+
+- **PCI** (`src/pci.c`): legacy config space, full enumeration, BAR decoding and
+  sizing (32-bit, 64-bit, I/O), MMIO BAR identity-mapping, capability walking.
+- **Block layer** (`src/block.c`): device registry, request validation
+  (device, buffer, count, LBA overflow, range, read-only), separate device
+  error and rejected-request accounting, diagnostics through the `block` and
+  `pci` shell commands.
+- **virtio-blk** (`src/virtio_blk.c`): modern virtio-pci MMIO transport,
+  VIRTIO 1.0 feature negotiation, split virtqueue (size 256), synchronous
+  3-descriptor requests, DMA buffer validation (kernel, mapped, writable,
+  non-user), 2 s timeout with device reset, polled completions.
+- **Disk workflow** (`tools/make_disk.py`, `run.ps1`, `tools/test_boot.py`):
+  deterministic raw image, explicit reinitialization (`--force` / `-FreshDisk`),
+  unchanged ESP/ISO workflows.
+- Documented in `docs/storage-architecture.md` and `docs/virtio-blk.md`.
+
 ## Build status
 
 - `.\build.ps1` - **passing**. Produces
-  `build/esp/EFI/BOOT/BOOTX64.EFI` (124,416 bytes, PE32+, EFI application,
+  `build/esp/EFI/BOOT/BOOTX64.EFI` (134,656 bytes, PE32+, EFI application,
   entry `efi_entry`), `build/user/hello.elf` (13,040-byte user program) and
-  `build/zenox.iso` (8,566,784 bytes).
+  `build/zenox.iso` (8,577,024 bytes).
 - Toolchain: Clang 23.1.7, NASM 3.02, lld-link 23.1.7, QEMU 11.2.0, Python 3.15.
 
 ## Test results (verified)
 
 | Configuration | Result |
 |---|---|
-| ESP, 256 MiB | **21/21 boot checks**, 30/30 self-tests |
-| ISO, 256 MiB | **21/21 boot checks**, 30/30 self-tests |
-| ESP, 2048 MiB | **21/21 boot checks**, 30/30 self-tests |
-| ESP, 5120 MiB (RAM above 4 GiB) | **21/21 boot checks**, 30/30 self-tests |
-| ESP, `-smp 2` | **21/21 boot checks**, 30/30 self-tests |
-| ESP, `-cpu max` | **21/21 boot checks**, 30/30 self-tests |
+| ESP, 256 MiB | **22/22 boot checks**, 31/31 self-tests |
+| ISO, 256 MiB | **22/22 boot checks**, 31/31 self-tests |
+| ESP, 2048 MiB | **22/22 boot checks**, 31/31 self-tests |
+| ESP, 5120 MiB (RAM above 4 GiB) | **22/22 boot checks**, 31/31 self-tests |
+| ESP, `-smp 2` | **22/22 boot checks**, 31/31 self-tests |
+| ESP, `-cpu max` | **22/22 boot checks**, 31/31 self-tests |
 
-The 30 kernel self-test suites include strings, framebuffer, PMM, heap
+The 31 kernel self-test suites include strings, framebuffer, PMM, heap
 (slab/large/aligned/free/reuse/double-free), IDT (256 gates), timer rate
 accuracy (APIC vs PIT), RTC, CPUID/TSC, COM1/i8042, paging, protection and
 fault recovery, ACPI, APIC + vector registry, SMP topology, kernel threads,
@@ -102,7 +120,8 @@ preemptive round-robin, sleep/wake, mutex, wait queue/lost wakeup, process
 isolation, TSS + IST privilege infrastructure, system calls + user pointers,
 ELF64 loader + validation, ring-3 user mode + process lifecycle, simultaneous
 user processes, syscall fuzzing, privilege/return-context validation, process
-lifecycle stress, concurrency soak, and the C++ runtime.
+lifecycle stress, concurrency soak, block storage + virtio-blk, and the C++
+runtime.
 
 ## Verified limitations
 
@@ -179,6 +198,15 @@ panic path de-duplicated on serial.
 - The soak initially spawned only microsecond-long processes and never proved
   ring-3 preemption; it now mixes in normal user programs that stay runnable.
 
+**M5 stage 1**:
+
+- 32-bit PCI BAR sizes were not truncated to 32 bits, producing absurd sizes
+  and a failed BAR mapping (the 64-bit BAR was correct).
+- The virtio capability walk tried to map the type-5 PCI-config-access
+  capability's I/O BAR; only capability types 1-4 are MMIO regions.
+- The block test detail labelled deliberately rejected requests as "errors";
+  the block layer now accounts rejected requests separately from device errors.
+
 ## Other known limitations
 
 - Identity-mapped kernel only; no per-process address spaces, user mode or
@@ -190,6 +218,9 @@ panic path de-duplicated on serial.
   serialization and no explicit join (see `docs/scheduler.md`).
 - Processes are address-space containers: no user mode, fork/exec, IPC, file
   descriptors or exit status yet (see `docs/processes.md`).
+- Storage: no partition table, VFS or filesystem yet; one in-flight request,
+  no flush/barrier, polled completions, modern virtio-pci only (see
+  `docs/storage-architecture.md`, `docs/virtio-blk.md`).
 - Syscalls: no file-descriptor table, no blocking I/O, and user-pointer
   validation assumes the address space is not concurrently modified. No
   `swapgs` or per-CPU GS yet (see `docs/syscalls.md`, `docs/cpu-privileges.md`).
@@ -208,20 +239,20 @@ validation, process lifecycle stress, concurrency soak), fixed test and user
 program defects, and produced the release audit. Full evidence is in
 `docs/stage6-verification.md`.
 
-## M5 - proposed, awaiting authorization
+## M5 Stage 2 - proposed, awaiting authorization
 
-**Storage and the virtual filesystem** (the next major subsystem):
+M5 Stage 1 (block layer + virtio-blk) is complete. Proposed Stage 2:
 
-1. virtio-blk (and AHCI) block driver with a request queue.
-2. Block layer and partition parsing (GPT/MBR).
-3. VFS with mount points, inodes and file descriptors; FAT read/write first.
-4. File syscalls: open, read, write, close, stat, seek, getdents.
-5. An init user process and a user-space shell kept beside the kernel shell.
-6. Tests: persistence across reboot, corrupted media, ENOSPC, power-cut
-   recovery, and the full M0-M4 matrix.
+1. GPT and MBR partition parsing over the block layer, with strict bounds
+   checks on untrusted on-disk structures.
+2. VFS core: inode/dentry/file objects, mount table and path resolution.
+3. FAT (12/16/32) read-only driver on a prepared partition image.
+4. Tests: partition discovery, mount, directory listing, file reads,
+   corrupted-image rejection, and the full regression matrix.
 
-Exit criteria: a user program reads and writes files on a virtual disk through
-syscalls, and the data survives a reboot.
+Later M5 stages: FAT writes, file descriptors, file syscalls, and an init user
+process. M5 exit criteria: a user program reads and writes files through
+syscalls and the data survives a reboot.
 
 ## Dependencies
 

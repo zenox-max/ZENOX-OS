@@ -312,6 +312,7 @@ def main():
         check("serial boot log shows framebuffer init", "framebuffer" in first and "[  ok  ]" in first)
         check("serial boot log shows GDT/IDT/PIC", "8259 PIC remapped" in first)
         check("serial boot log shows timer/keyboard/serial", "COM1 (IRQ4)" in first)
+        check("paging active with W^X", "paging:" in first and "W^X" in first and "guard page" in first)
 
         out = run_cmd("help")
         check("help lists commands", "ZENOX shell commands" in out and "selftest" in out and "poweroff" in out)

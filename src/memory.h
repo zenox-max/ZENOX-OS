@@ -22,6 +22,7 @@ typedef struct {
     uint64_t max_phys_bytes;      /* highest managed physical address          */
     uint64_t bitmap_bytes;
     uint64_t bitmap_pages;
+    uint64_t fw_table_pages;     /* firmware page tables kept out of the pool */
     uint8_t  bitmap_dynamic;     /* 1 = allocated in RAM, 0 = static fallback  */
 
     /* Kernel heap */

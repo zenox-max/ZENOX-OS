@@ -76,6 +76,16 @@ transitions.
 - For context-switch work, test with two kernel threads that yield and sleep.
 - Run `python tools\test_boot.py` and require a full pass.
 
+## Existing assembly contracts
+
+- `interrupt_frame_t` (`src/cpu.h`) mirrors the push order in
+  `src/arch/isr.asm`; never change one without the other.
+- `fault_ctx_t` (`src/fault.c`) mirrors the offsets used by
+  `src/arch/fault.asm`; static asserts enforce them.
+- `src/arch/entry.asm` owns `zenox_entry`: it switches to the guarded kernel
+  stack and tail-jumps to `kernel_main`, keeping RCX (the boot info pointer).
+- Keep RSP 16-byte aligned before every `call` into C.
+
 ## Common engineering mistakes
 
 - Mismatched push/pop counts, or forgetting `add rsp, 16` for vector/error code.

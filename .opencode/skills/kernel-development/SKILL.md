@@ -43,6 +43,8 @@ UEFI firmware
        pmm_init(&memmap)
        banner + [  ok  ] lines
        cpu_init()           GDT, IDT, PIC remap (all IRQs masked)
+       power_init()         resolve the ACPI PM1a control port before paging
+       paging_init()        address space, W^X image, guard page, load CR3
        timer_init()         PIT ch0 @ 100 Hz
        keyboard_init()      PS/2 IRQ1
        serial_enable_irq()  COM1 IRQ4
@@ -65,7 +67,11 @@ Initialization contract:
 | `src/bootinfo.h` | `boot_info_t`, `zx_framebuffer_t`, `zx_memmap_t`, `zenox_entry` |
 | `src/kernel.c` | `zenox_entry`, init ordering, boot banner |
 | `src/cpu.c/.h` | GDT, IDT, 8259 PIC, `isr_dispatch`, panic `exception_handler` |
-| `src/memory.c/.h` | physical page bitmap allocator + bump `kmalloc` |
+| `src/arch/entry.asm` | Kernel entry trampoline, 64 KiB kernel stack + 4 KiB guard |
+| `src/memory.c/.h` | Physical page bitmap allocator + slab/page kernel heap (`kmalloc`/`kfree`) |
+| `src/paging.c/.h` | 4-level page tables, identity map, W^X protection, guard page |
+| `src/fault.c/.h` | Recoverable #PF/#GP probes used by the protection tests |
+| `src/arch/fault.asm` | Probe context save/restore, guarded read/write/exec |
 | `src/console.c/.h` | framebuffer terminal + COM1 mirror, `kprintf`/`ksnprintf`, status bar |
 | `src/gfx.c/.h` | framebuffer pixel primitives, RGB/BGR/bitmask conversion |
 | `src/keyboard.c/.h` | PS/2 scan code set 1 -> ASCII, ring buffer, IRQ1 |

@@ -64,6 +64,9 @@ extern "C" int cpp_selftest(void)
     static_assert(clamp(9, 0, 8) == 8, "constexpr clamp");
 
     /* Global operator new/delete backed by the kernel heap. */
+    mem_stats_t before, after;
+    pmm_stats(&before);
+
     Payload *p = new Payload{0x5A17u, checksum(0x5A17u, 7)};
     if (p == nullptr || p->magic != 0x5A17u || p->checksum != checksum(0x5A17u, 7)) {
         failures |= 1 << 3;
@@ -76,6 +79,12 @@ extern "C" int cpp_selftest(void)
         failures |= 1 << 4;
     }
     delete[] values;
+
+    /* delete must actually release the allocations through kfree. */
+    pmm_stats(&after);
+    if (after.heap_total_frees < before.heap_total_frees + 2) {
+        failures |= 1 << 5;
+    }
 
     return failures;
 }

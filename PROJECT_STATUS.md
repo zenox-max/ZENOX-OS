@@ -10,89 +10,110 @@ Last updated: 2026-12-20
   desktop, compatibility layers and customization ecosystem. Not started; not
   part of this repository.
 
-## Milestone 0 (foundation) - COMPLETE
+## Milestones
 
-- [x] Repository audit and implementation plan (`docs/architecture.md`).
-- [x] Git repository initialized, baseline commit created, `.gitignore` added.
-- [x] Boot hang root-caused and fixed (see below).
-- [x] Repeatable booting in QEMU/OVMF from the ESP directory.
-- [x] Boot diagnostics: image base/size/firmware in the serial boot banner,
-      detailed panic dumps, serial mirror of all console output.
-- [x] ISO generation (`tools/make_iso.py`, no external tools) and ISO boot.
-- [x] Architecture, boot-sequence and memory-layout documentation.
-- [x] C++ freestanding decisions prepared (`docs/cpp-freestanding-plan.md`).
+- **M0 - foundation**: complete. Boot under QEMU/OVMF (q35), git, ISO
+  generation, architecture/boot/memory docs.
+- **M1 - C++ freestanding foundation**: complete. C++20 flags, minimal runtime,
+  `timer` pilot conversion, C++ self-test.
+- **M2 - paging and memory protection**: **complete**.
 
-## Milestone 1 (C++ freestanding foundation) - COMPLETE
+## M2 summary
 
-- [x] C++20 compilation for `.cpp` files with the approved freestanding flags.
-- [x] Minimal runtime: global `new`/`delete` over `kmalloc`, `__cxa_pure_virtual`,
-      single-threaded guard stubs.
-- [x] Pilot conversion: `src/timer.c` -> `src/timer.cpp` with the C ABI preserved.
-- [x] C++ self-test (vtable, template, constexpr, new/delete) integrated into the
-      shell `selftest` command.
-- [x] Both boot paths green, image-size delta recorded (+512 bytes).
-- [x] Policy and evidence recorded in `docs/cpp-freestanding-plan.md`.
+- **PMM**: the bitmap now covers the whole firmware-reported RAM extent (not
+  just 4 GiB), is sized and hosted dynamically in conventional RAM, uses a
+  rotating first-fit hint, reserves the firmware's live page tables, and has a
+  documented static 4 GiB fallback.
+- **Paging**: 4-level page tables, 4 KiB and 2 MiB pages, map/unmap/protect/
+  query/translate, page-table allocation and reclamation, TLB invalidation.
+- **Protection**: NX enabled, CR0.WP enabled, W^X enforced on the kernel image
+  (RX text, R/NX rodata, RW/NX data and bss), all other RAM RW/NX, framebuffer
+  RW/NX, stack guard page unmapped.
+- **Heap**: slab caches for 16..1024 bytes plus page runs for large
+  allocations, `kmalloc`/`kzalloc`/`kmalloc_aligned`/`kfree`, double-free and
+  invalid-free detection, statistics, and C++ `new`/`delete` wired to it.
+- **Faults**: detailed #PF diagnostics (CR2, decoded error bits, cause,
+  guard-page hint, registers, CR3) and recoverable fault probes for tests.
+- **Diagnostics**: new `memmap` shell command; `mem` reports the addressable
+  limit, bitmap, firmware tables and heap state.
 
 ## Build status
 
 - `.\build.ps1` - **passing**. Produces
-  `build/esp/EFI/BOOT/BOOTX64.EFI` (44,544 bytes, PE32+, subsystem EFI
-  application, entry `efi_entry`) and `build/zenox.iso` (8,486,912 bytes).
+  `build/esp/EFI/BOOT/BOOTX64.EFI` (57,344 bytes, PE32+, EFI application,
+  entry `efi_entry`) and `build/zenox.iso` (8,499,200 bytes).
 - Toolchain: Clang 23.1.7, NASM 3.02, lld-link 23.1.7, QEMU 11.2.0, Python 3.15.
 
 ## Test results (verified)
 
 | Test | Result |
 |---|---|
-| `python tools\test_boot.py` (ESP, 256 MiB) | **16/16 checks passed** |
-| `python tools\test_boot.py --iso` | **16/16 checks passed** |
-| `python tools\test_boot.py --memory 2048` | **16/16 checks passed** |
-| Kernel `selftest` | **10/10 suites passed** |
+| `python tools\test_boot.py` (ESP, 256 MiB) | **17/17 checks passed** |
+| `python tools\test_boot.py --iso` | **17/17 checks passed** |
+| `python tools\test_boot.py --memory 2048` | **17/17 checks passed** |
+| `python tools\test_boot.py --memory 5120` (RAM above 4 GiB) | **17/17 checks passed** |
+| Kernel `selftest` | **12/12 suites passed** |
 | `python tools\validate_skills.py` | 20 skills valid |
 
-The boot test covers: shell prompt, boot log, all shell commands, RTC,
-self-tests, PS/2 keyboard injection, framebuffer screenshot (1280x720) and ACPI
-poweroff.
+The kernel self-tests now cover: strings, framebuffer geometry, PMM, heap
+(slab/large/aligned/free/reuse/double-free), IDT, PIT timer, RTC, CPUID/TSC,
+COM1/i8042, virtual memory and page tables (map/query/translate/protect/unmap,
+2 MiB split, table reclamation), memory protection and fault recovery (W^X
+image, NX exec blocked, read-only write blocked, guard page), and the C++
+freestanding runtime.
 
-## Bugs found and fixed in M0
+## Bugs found and fixed
 
-1. **OVMF hang on the default `pc` machine** - the 4 MiB pflash layout does not
-   work on i440fx. Fixed by pinning `-machine q35`.
-2. **Triple fault in `gdt_flush`** - data segment registers were loaded with the
-   code selector `0x08`, causing `#GP(8)` before the IDT existed. Fixed in
-   `src/arch/cpu.asm`.
-3. **Serial input loss on bursts** - edge-triggered IRQ4 plus a 16550 FIFO; the
-   Windows stdio chardev also drops bytes. Fixed with an IIR-driven drain, a
-   polling fallback, ELCR level configuration, and a TCP serial chardev in the
-   test harness.
-4. **Test assertion bugs** - the RTC regex and the keyboard prompt assumption
-   were corrected.
+**M0**
+
+1. OVMF 4 MiB pflash hang on the default `pc` machine - fixed with `q35`.
+2. `gdt_flush` loaded data segment registers with the code selector - fixed.
+3. Serial burst loss (IRQ edge plus Windows stdio) - fixed with an IIR drain,
+   polling fallback, ELCR configuration and a TCP serial harness.
+4. Wrong RTC and keyboard test assertions.
+
+**M1**
+
+5. C++20 deprecation of `++` on a volatile object in `timer.cpp`.
+
+**M2**
+
+6. Framebuffer identity mapping lacked `PTE_WRITE` (found by the new panic
+   diagnostics: CR2 in the framebuffer, error code 3).
+7. RAM identity mapping lacked `PTE_WRITE` (found by the PMM self-test).
+8. Writable kernel image pages were mapped without `PTE_NX`, violating W^X
+   (found by the new protection self-test).
+9. The PMM bitmap was placed at physical address 0, which is indistinguishable
+   from NULL; the fallback silently clamped the allocator to 4 GiB while stats
+   claimed a dynamic bitmap. Found by the 5 GiB boot test; fixed by skipping
+   address 0 and by clearing the dynamic flag in the fallback.
 
 ## Known bugs / limitations
 
-- No paging, no user mode, no scheduler, no storage, no networking, no SMP.
-- PMM is limited to the first 4 GiB of physical memory.
-- The kernel heap is a bump allocator with no free; C++ `operator delete` is a
-  no-op until `kfree` exists.
-- C++ static guards are single-threaded and must be revisited when the
-  scheduler lands.
-- Serial bulk paste is still limited by the RX ring (128 events).
-- The `tools/ovmf` firmware blobs are no longer used (QEMU's firmware is used
-  instead) and can be removed after review.
+- Identity-mapped kernel only: no higher-half kernel, no per-process address
+  spaces, user mode or copy-on-write.
+- Empty slab pages are not returned to the PMM yet.
+- The kernel heap is not IRQ-safe.
+- No 1 GiB pages; no swap, page cache or demand paging.
+- Fault recovery is available only to explicit probes; all other kernel faults
+  are fatal by design.
+- Serial bulk paste is bounded by the 128-event RX ring.
+- The `tools/ovmf` firmware blobs are unused (QEMU's firmware is used) and can
+  be removed after review.
 
-## Next milestone (M2) - proposed, awaiting authorization
+## Next milestone (M3) - proposed, awaiting authorization
 
-Paging and protection:
+Platform and interrupt-controller modernization:
 
-1. Build kernel page tables with a documented address-space layout.
-2. Mark code RX, rodata R, data RW and stacks NX; add guard pages.
-3. Handle page faults with useful diagnostics.
-4. Move the heap to a slab/buddy allocator with `kfree`.
-5. Extend `selftest` with mapping, protection and fault tests.
-6. Keep the boot tests green on ESP and ISO.
+1. ACPI table parsing (MADT, FADT, HPET) with validated structures.
+2. Local APIC + IOAPIC instead of the 8259 PIC; per-vector routing and EOI.
+3. TSC-deadline or APIC timer and a tickless idle design.
+4. SMP discovery and AP bring-up groundwork (no scheduler yet).
+5. Keep the boot tests green on ESP, ISO, 2 GiB and above-4 GiB guests.
+6. Document the vector registry and measured interrupt latency.
 
-Later: APIC/SMP, processes and syscalls, storage and VFS, networking, desktop
-bridge.
+Later: processes and syscalls (M4), storage and VFS (M5), networking (M6),
+desktop bridge.
 
 ## Dependencies
 
@@ -100,8 +121,7 @@ bridge.
 
 ## Language policy
 
-Existing kernel code is C11 + NASM. Since M1, new kernel components may be
-written in C++20 under the freestanding policy in
-`docs/cpp-freestanding-plan.md` (no hosted library, exceptions or RTTI). The
-pilot conversion of `timer` is complete and verified; C code is migrated only
-when a module is touched and tested, never in a big-bang rewrite.
+Existing kernel code is mostly C11 + NASM. Since M1, new kernel components may
+be C++20 under the freestanding policy in `docs/cpp-freestanding-plan.md` (no
+hosted library, exceptions or RTTI). `timer` is the verified pilot conversion;
+migration is incremental and always tested, never a big-bang rewrite.

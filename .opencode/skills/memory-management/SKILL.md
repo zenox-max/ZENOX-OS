@@ -12,6 +12,20 @@ correctness is a security property, not just a performance concern.
 Project context: the 2 GB figure is a minimum hardware support target, not a
 memory budget. The system must stay comfortable at 2 GB and scale up.
 
+## Current implementation (kernel 0.1.0, M2 verified)
+
+- PMM: dynamic bitmap sized from the firmware map (covers RAM above 4 GiB),
+  hosted in conventional RAM, rotating first-fit hint, zeroed pages, firmware
+  page tables reserved, static 4 GiB fallback. API in `src/memory.h`.
+- Heap: slab caches 16..1024 bytes plus page runs, 16-byte header with magic,
+  `kfree` with double/invalid-free detection, `kmalloc_aligned`, C++
+  `new`/`delete`. Empty slabs are not reclaimed yet; the heap is not IRQ-safe.
+- Paging: 4-level, 4 KiB/2 MiB pages, map/unmap/protect/query/translate,
+  page-table reclaim, `invlpg`. Kernel identity map, W^X image, NX, CR0.WP,
+  guard page below the 64 KiB kernel stack. See `docs/memory-layout.md`.
+- Tests: selftest suites for PMM, heap, paging and protection; boot matrix at
+  256 MiB, 2 GiB and 5 GiB.
+
 ## Engineering responsibilities
 
 - Consume the firmware memory map safely and own all physical frames.

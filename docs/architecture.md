@@ -47,7 +47,9 @@ kernel                src/kernel.c      zenox_entry(), init order
 | Console | `console.c/.h`, `font8x16.c/.h` | Text output, ANSI-free terminal, formatting, bars |
 | Graphics | `gfx.c/.h` | Fill, glyph and text drawing, scrolling, color packing |
 | Memory | `memory.c/.h` | Physical pages, kernel heap, statistics |
-| CPU | `cpu.c/.h`, `arch/isr.asm`, `arch/cpu.asm` | Descriptor tables, PIC, ISR dispatch, panic |
+| Paging | `paging.c/.h` | 4-level page tables, mapping, protection, W^X |
+| Faults | `fault.c/.h`, `arch/fault.asm` | Recoverable fault probes used by tests |
+| CPU | `cpu.c/.h`, `arch/isr.asm`, `arch/cpu.asm`, `arch/entry.asm` | Descriptor tables, stack, PIC, ISR dispatch, panic |
 | Timer | `timer.c/.h` | PIT 100 Hz tick, TSC calibration |
 | Keyboard | `keyboard.c/.h` | PS/2 scan code set 1 to ASCII, IRQ1 ring |
 | Serial | `serial.c/.h` | COM1 16550, IRQ4 + polled drain, ring |
@@ -63,10 +65,11 @@ kernel                src/kernel.c      zenox_entry(), init order
 - One CPU, one thread of execution plus interrupt handlers.
 - GDT: null, 64-bit kernel code `0x08`, kernel data `0x10`, dormant user data
   `0x18` and user code `0x20` for the future.
-- No paging changes: the firmware's identity map stays in place, so physical
-  addresses are used as pointers. This is a deliberate milestone-1 constraint
-  and a known limitation (see `docs/memory-layout.md`).
-- Stack: the firmware-provided stack is reused.
+- Paging: the kernel owns a 4-level address space, identity-mapped, with NX and
+  CR0.WP enabled. Kernel text is RX, rodata R/NX, data/bss RW/NX, the stack has
+  a guard page and the framebuffer is RW/NX. See `docs/memory-layout.md`.
+- Stack: a dedicated 64 KiB kernel stack in `.bss` with a 4 KiB guard page;
+  `zenox_entry` switches to it from the firmware stack.
 
 ## Interrupt model
 
@@ -75,8 +78,12 @@ kernel                src/kernel.c      zenox_entry(), init order
 - Interrupt gates clear IF on entry; `iretq` restores the interrupted flags.
 - Handlers do minimal work: acknowledge, move bytes into ring buffers, return.
 - Long work (echo, command execution, rendering) runs in the shell context.
-- Exceptions are fatal: the panic handler prints the full register frame and
-  halts.
+- Page faults are reported with CR2, the decoded error code (present, write,
+  instruction fetch, reserved bit, user), the faulting RIP and registers. The
+  panic path writes to serial first and only then to the framebuffer, so a
+  broken console cannot recurse.
+- Explicit fault probes (`fault_probe_read/write/exec`) can recover from #PF
+  and #GP; every other fault is fatal. The probes power the protection tests.
 
 ## I/O model
 
@@ -113,12 +120,14 @@ kernel                src/kernel.c      zenox_entry(), init order
 5. A missing framebuffer is fatal and reported on serial.
 6. IRQ handlers never block, allocate or print.
 7. All terminal writes go through `con_putc` so serial and framebuffer stay in
-   sync.
-8. Panics are explicit: no silent corruption.
+   sync - except the panic path, which writes serial first.
+8. No page is ever both writable and executable.
+9. The kernel stack guard page is never mapped.
+10. Panics are explicit: no silent corruption.
 
 ## Deliberately not here yet
 
-Paging and virtual memory, user mode and syscalls, scheduler and processes,
+Per-process address spaces, user mode and syscalls, scheduler and processes,
 storage and filesystems, networking, USB, SMP/APIC, ACPI AML parsing, GPU
 acceleration, desktop, compatibility runtimes, AI services. These are tracked
 in `PROJECT_STATUS.md` and must not be presented as implemented.

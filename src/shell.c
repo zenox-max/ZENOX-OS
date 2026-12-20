@@ -3,6 +3,8 @@
 #include "gfx.h"
 #include "string.h"
 #include "memory.h"
+#include "paging.h"
+#include "fault.h"
 #include "timer.h"
 #include "cpu.h"
 #include "io.h"
@@ -37,6 +39,7 @@ static int cmd_date(int argc, char **argv);
 static int cmd_echo(int argc, char **argv);
 static int cmd_logo(int argc, char **argv);
 static int cmd_mem(int argc, char **argv);
+static int cmd_memmap(int argc, char **argv);
 static int cmd_poweroff(int argc, char **argv);
 static int cmd_reboot(int argc, char **argv);
 static int cmd_selftest(int argc, char **argv);
@@ -51,6 +54,7 @@ static const cmd_t g_cmds[] = {
     { "echo",     NULL,   "Print the given text back",                    cmd_echo     },
     { "logo",     NULL,   "Print the ZENOX banner",                       cmd_logo     },
     { "mem",      NULL,   "Memory map summary and allocator statistics",  cmd_mem      },
+    { "memmap",   NULL,   "List the firmware memory descriptors",          cmd_memmap   },
     { "poweroff", "off",  "Power off the machine via ACPI",               cmd_poweroff },
     { "reboot",   NULL,   "Reset the machine",                            cmd_reboot   },
     { "selftest", NULL,   "Run the kernel self-test suite",               cmd_selftest },
@@ -325,6 +329,8 @@ static int cmd_mem(int argc, char **argv)
     kprintf("  Addressable limit  : %12s  (bitmap %llu KiB, %s)\n", mp,
             (unsigned long long)(s.bitmap_bytes / 1024u),
             s.bitmap_dynamic ? "in RAM" : "static 4 GiB fallback");
+    kprintf("  Firmware tables    : %llu pages reserved from the free pool\n",
+            (unsigned long long)s.fw_table_pages);
 
     kprintf("\n");
     con_set_color(ZX_COLOR_ACCENT);
@@ -360,13 +366,45 @@ static int cmd_mem(int argc, char **argv)
     return 0;
 }
 
+static int cmd_memmap(int argc, char **argv)
+{
+    (void)argc;
+    (void)argv;
+    const boot_info_t *boot = kernel_boot_info();
+    const uint8_t *p = (const uint8_t *)boot->memmap.map;
+    int shown = 0;
+
+    kprintf("\n");
+    con_set_color(ZX_COLOR_ACCENT);
+    kprintf("Firmware memory descriptors\n");
+    con_reset_color();
+    for (uint64_t off = 0; off + boot->memmap.desc_size <= boot->memmap.map_size; off += boot->memmap.desc_size) {
+        const EFI_MEMORY_DESCRIPTOR *d = (const EFI_MEMORY_DESCRIPTOR *)(p + off);
+        if (d->NumberOfPages == 0) {
+            continue;
+        }
+        uint64_t start = d->PhysicalStart;
+        uint64_t end = start + d->NumberOfPages * PAGE_SIZE;
+        kprintf("  %-18s %p - %p  %8llu pages\n", pmm_type_name(d->Type),
+                (void *)(uintptr_t)start, (void *)(uintptr_t)end,
+                (unsigned long long)d->NumberOfPages);
+        if (++shown >= 128) {
+            kprintf("  ... truncated ...\n");
+            break;
+        }
+    }
+    kprintf("  %d descriptors shown, map size %llu bytes\n", shown,
+            (unsigned long long)boot->memmap.map_size);
+    return 0;
+}
+
 static int cmd_poweroff(int argc, char **argv)
 {
     (void)argc;
     (void)argv;
     kprintf("Powering off via ACPI S5...\n");
     refresh_status();
-    power_off(kernel_boot_info());
+    power_off();
 }
 
 static int cmd_reboot(int argc, char **argv)
@@ -636,6 +674,124 @@ static void test_io(void)
     test_report(ok, "COM1 UART + i8042 keyboard", ok ? "both controllers respond" : "controller missing");
 }
 
+static void test_paging(void)
+{
+    bool ok = true;
+    paging_stats_t before, after;
+    paging_stats(&before);
+
+    const uint64_t scratch = 0x00007F0000000000ull;
+    uint64_t phys = pmm_alloc_pages(1);
+    if (phys == 0) {
+        ok = false;
+    } else {
+        page_flags_t f;
+        if (!paging_map(scratch, phys, PAGE_SIZE, PTE_WRITE | PTE_NX)) ok = false;
+        volatile uint64_t *p = (volatile uint64_t *)(uintptr_t)scratch;
+        *p = 0x0123456789ABCDEFull;
+        if (*p != 0x0123456789ABCDEFull) ok = false;
+        uint64_t pa = 0;
+        if (!paging_translate(scratch, &pa) || pa != phys) ok = false;
+        if (!paging_query(scratch, &f) || !f.present || !f.write || f.exec || f.huge) ok = false;
+        if (!paging_protect(scratch, PAGE_SIZE, PTE_NX)) ok = false;
+        if (!paging_query(scratch, &f) || f.write) ok = false;
+        if (!paging_unmap(scratch, PAGE_SIZE)) ok = false;
+        if (paging_translate(scratch, &pa)) ok = false;
+        pmm_free_pages(phys, 1);
+    }
+
+    /* 2 MiB mapping, then split it by protecting one 4 KiB page. */
+    const uint64_t scratch2 = 0x00007E0000000000ull; /* 2 MiB aligned */
+    uint64_t raw = pmm_alloc_pages(1024);            /* 4 MiB, find an aligned half */
+    uint64_t big = (raw + 0x1FFFFFull) & ~0x1FFFFFull;
+    if (raw == 0) {
+        ok = false;
+    } else {
+        page_flags_t f;
+        if (!paging_map(scratch2, big, 0x200000, PTE_WRITE | PTE_NX)) ok = false;
+        if (!paging_query(scratch2 + 0x1000, &f) || !f.huge || !f.write) ok = false;
+        if (!paging_protect(scratch2 + 0x1000, PAGE_SIZE, PTE_NX)) ok = false; /* splits */
+        if (!paging_query(scratch2 + 0x1000, &f) || f.huge || f.write) ok = false;
+        if (!paging_query(scratch2 + 0x3000, &f) || !f.write) ok = false;
+        if (!paging_unmap(scratch2, 0x200000)) ok = false;
+        pmm_free_pages(raw, 1024);
+    }
+
+    paging_stats(&after);
+    if (after.tables != before.tables) {
+        ok = false; /* all test page tables must be reclaimed */
+    }
+
+    char detail[128];
+    ksnprintf(detail, sizeof(detail), "map/query/translate/protect/unmap, 2MiB split, tables %llu -> %llu",
+              (unsigned long long)before.tables, (unsigned long long)after.tables);
+    test_report(ok, "virtual memory + page tables", detail);
+}
+
+static void test_protection(void)
+{
+    unsigned fails = 0;
+    page_flags_t f;
+    const uint64_t text = (uint64_t)(uintptr_t)&cmd_selftest;
+    static uint64_t data_probe;
+    const uint64_t data = (uint64_t)(uintptr_t)&data_probe;
+
+    /* Kernel text is RX, kernel data is RW and non-executable. */
+    if (!paging_query(text, &f) || !f.present || f.write || !f.exec) fails |= 1u << 0;
+    if (!paging_query(data, &f) || !f.present || !f.write || f.exec) fails |= 1u << 1;
+
+    /* Whole image obeys W^X. */
+    const boot_info_t *boot = kernel_boot_info();
+    for (uint64_t page = boot->image_base; page < boot->image_base + boot->image_size; page += PAGE_SIZE) {
+        if (paging_query(page, &f) && f.present && f.write && f.exec) {
+            fails |= 1u << 2;
+            break;
+        }
+    }
+
+    /* Stack guard page is unmapped and faults on access. */
+    extern uint8_t kernel_stack_guard[];
+    const uint64_t guard = (uint64_t)(uintptr_t)kernel_stack_guard;
+    if (!fault_probe_read(guard)) fails |= 1u << 3;
+    if (fault_last_address() != guard) fails |= 1u << 4;
+    if ((fault_last_error() & 1u) != 0u) fails |= 1u << 5;
+
+    /* NX enforcement and W^X on a dedicated page. */
+    const uint64_t scratch = 0x00007D0000000000ull;
+    uint64_t phys = pmm_alloc_pages(1);
+    if (phys == 0) {
+        fails |= 1u << 6;
+    } else {
+        if (!paging_map(scratch, phys, PAGE_SIZE, PTE_WRITE | PTE_NX)) fails |= 1u << 7;
+        *(volatile uint64_t *)(uintptr_t)scratch = 0xC3u; /* ret at offset 0 */
+
+        if (!fault_probe_exec(scratch)) fails |= 1u << 8;          /* NX must block */
+        if ((fault_last_error() & 0x11u) != 0x11u) fails |= 1u << 9; /* present + I/D */
+
+        if (!paging_protect(scratch, PAGE_SIZE, 0)) fails |= 1u << 10; /* RX */
+        if (fault_probe_exec(scratch)) fails |= 1u << 11;              /* now allowed */
+
+        if (!fault_probe_write(scratch, 0x42u)) fails |= 1u << 12;     /* RO must block */
+        if ((fault_last_error() & 3u) != 3u) fails |= 1u << 13;        /* present + write */
+        if (fault_probe_read(scratch)) fails |= 1u << 14;              /* read allowed */
+
+        if (!paging_unmap(scratch, PAGE_SIZE)) fails |= 1u << 15;
+        if (!fault_probe_read(scratch)) fails |= 1u << 16;             /* gone */
+        if ((fault_last_error() & 1u) != 0u) fails |= 1u << 17;
+        pmm_free_pages(phys, 1);
+    }
+
+    char detail[128];
+    if (fails == 0) {
+        ksnprintf(detail, sizeof(detail), "W^X image, NX exec blocked, RO write blocked, guard page (%llu recoveries)",
+                  (unsigned long long)fault_recoveries());
+    } else {
+        ksnprintf(detail, sizeof(detail), "failure bitmask 0x%x (%llu recoveries)",
+                  fails, (unsigned long long)fault_recoveries());
+    }
+    test_report(fails == 0, "memory protection + fault recovery", detail);
+}
+
 static int cmd_selftest(int argc, char **argv)
 {
     (void)argc;
@@ -657,6 +813,8 @@ static int cmd_selftest(int argc, char **argv)
     test_rtc();
     test_cpu();
     test_io();
+    test_paging();
+    test_protection();
 
     int cpp_failures = cpp_selftest();
     char cpp_detail[64];

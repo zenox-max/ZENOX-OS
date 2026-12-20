@@ -107,12 +107,19 @@ bool acpi_find_pm1a_cnt(const void *rsdp_ptr, uint16_t *port_out)
     return true;
 }
 
-void power_off(const boot_info_t *boot)
+static uint16_t g_pm1a_cnt;
+static bool     g_pm1a_valid;
+
+void power_init(const void *acpi_rsdp)
+{
+    g_pm1a_valid = acpi_find_pm1a_cnt(acpi_rsdp, &g_pm1a_cnt);
+}
+
+void power_off(void)
 {
     /* ACPI S5: SLP_TYP = 0 on QEMU/Bochs, SLP_EN = bit 13 -> 0x2000. */
-    uint16_t port = 0;
-    if (boot && acpi_find_pm1a_cnt(boot->acpi_rsdp, &port)) {
-        outw(port, 0x2000);
+    if (g_pm1a_valid) {
+        outw(g_pm1a_cnt, 0x2000);
         for (volatile uint32_t i = 0; i < 2000000u; i++) {
         }
     }

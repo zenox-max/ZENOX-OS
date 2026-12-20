@@ -7,6 +7,8 @@
 #include "console.h"
 #include "memory.h"
 #include "cpu.h"
+#include "paging.h"
+#include "power.h"
 #include "timer.h"
 #include "keyboard.h"
 #include "shell.h"
@@ -33,11 +35,10 @@ static void fmt_mib(char *buf, size_t cap, uint64_t bytes)
     ksnprintf(buf, cap, "%llu.%llu MiB", (unsigned long long)whole, (unsigned long long)tenth);
 }
 
-void zenox_entry(const boot_info_t *info)
+void kernel_main(const boot_info_t *info)
 {
-    /* No firmware handlers from here on: our own GDT/IDT take over shortly. */
+    /* Entered from zenox_entry (src/arch/entry.asm) on the guarded kernel stack. */
     cpu_cli();
-
     g_boot = *info;
 
     serial_early_init();
@@ -82,6 +83,27 @@ void zenox_entry(const boot_info_t *info)
 
     /* ---- CPU tables and interrupt controller ---- */
     cpu_init();
+    power_init(g_boot.acpi_rsdp);
+
+    /* ---- paging and protection ----
+     * ACPI data is resolved above while firmware memory is still reachable;
+     * from here on only RAM descriptors and the framebuffer are mapped. */
+    if (!paging_init(&g_boot)) {
+        serial_write("FATAL: paging initialization failed.\r\n");
+        for (;;) {
+            cpu_hlt();
+        }
+    }
+    paging_stats_t ps;
+    paging_stats(&ps);
+    ksnprintf(line, sizeof(line),
+              "paging: 4-level, CR3 %p, %llu 2MiB + %llu 4KiB pages, %llu tables",
+              (void *)(uintptr_t)paging_cr3(),
+              (unsigned long long)ps.mapped_2m, (unsigned long long)ps.mapped_4k,
+              (unsigned long long)ps.tables);
+    boot_ok(line);
+    boot_ok("W^X kernel image (RX text, RO data, RW NX bss), stack guard page armed");
+
     timer_init();
     keyboard_init();
     serial_enable_irq();

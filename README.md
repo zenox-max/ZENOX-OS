@@ -15,12 +15,13 @@ and is not in this repository yet.
 Verified on this machine (QEMU + OVMF, q35):
 
 - Boots from a FAT ESP directory **and** from a generated UEFI ISO.
-- Boot integration test: **16/16 checks passed**, at 256 MiB and 2048 MiB.
-- Kernel self-tests: **10/10 passed** (strings, framebuffer, PMM, heap, IDT,
-  timer, RTC, CPUID/TSC, I/O controllers, C++ freestanding runtime).
-- Interactive shell with line editing, history, tab completion and 12 commands:
-  `help about clear cpu date echo logo mem poweroff reboot selftest uptime`.
-- Not yet present: paging, user mode, scheduler, storage, networking, desktop.
+- Boot integration test: **17/17 checks passed**, at 256 MiB, 2048 MiB and 5120 MiB.
+- Kernel self-tests: **12/12 passed** (including paging, protection, fault
+  recovery, the slab heap and the C++ freestanding runtime).
+- 4-level paging with W^X kernel protection, NX, and a guarded kernel stack.
+- Interactive shell with line editing, history, tab completion and 13 commands:
+  `help about clear cpu date echo logo mem memmap poweroff reboot selftest uptime`.
+- Not yet present: user mode, scheduler, storage, networking, desktop.
 
 See [PROJECT_STATUS.md](PROJECT_STATUS.md) for the detailed, evidence-based
 status.

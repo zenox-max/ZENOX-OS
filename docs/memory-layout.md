@@ -1,124 +1,148 @@
 # ZenoxOS Memory Layout
 
-Status: kernel 0.1.0. All numbers are measured on QEMU 11.2 + OVMF (q35) unless
-marked as a design limit.
+Status: kernel 0.1.0 with M2 paging and protection. Describes the independent
+kernel research track. Numbers are measured in QEMU 11.2 + OVMF (q35).
 
 ## Execution environment
 
-- No paging changes are made. The firmware's identity map remains active, so
-  every pointer in the kernel is a physical address (`phys == virt`).
-- Physical RAM above 4 GiB is not managed yet (the PMM bitmap covers 4 GiB).
-- One address space, ring 0 only. There is no user/kernel split or protection.
+- x86-64 long mode, ring 0, one CPU, one address space.
+- **4-level paging** with the kernel's own PML4, built during boot.
+- **Identity mapping**: virtual address == physical address for all mapped
+  memory. There is no higher-half kernel and no per-process address space yet.
+- `EFER.NXE` enabled, `CR0.WP` enabled.
+- No user mode, no copy-on-write, no swap, no page cache.
 
-## Address space sketch (example run, 256 MiB guest)
+## Address-space layout
 
-Exact addresses vary with firmware version and guest RAM. Never hardcode them.
+Exact addresses vary per run (firmware decides where to load the image). The
+model is:
 
 ```
-0x00000000'00000000
-    low firmware / option ROM / EBDA
-   ... kernel image, stack and static data are allocated by OVMF ...
-    e.g. image base 0x0DA64000, firmware stack around 0x0FB47000
-0x00000000'80000000  QEMU std VGA framebuffer (MMIO, 1280x720x4 ~ 3.6 MiB)
-   ... PCI MMIO hole ...
-   top of RAM, then the OVMF code region below 4 GiB
-0x00000001'00000000  end of the PMM's managed range (4 GiB)
+high canonical
+   ...
+   [ kernel image          ]  loaded by OVMF (could even be above 4 GiB)
+   [ kernel stack 64 KiB   ]  .bss, RW/NX
+   [ guard page 4 KiB      ]  NOT PRESENT (stack overflow trap)
+   [ other kernel .bss/.data]  RW/NX
+   [ kernel .rodata        ]  R/NX
+   [ kernel .text          ]  RX
+   ...
+   [ PCI MMIO hole         ]  mostly unmapped
+   [ framebuffer @ 0x80000000 ] RW/NX (QEMU std VGA, 1280x720x4)
+   [ low RAM               ]  RW/NX identity map
+0x0
 ```
 
-The framebuffer is memory-mapped I/O, not usable RAM. It must never be handed
-to the page allocator.
+- Every RAM descriptor from the firmware map is identity-mapped read/write and
+  non-executable. This includes memory above 4 GiB when the machine has it.
+- The framebuffer is mapped read/write, non-executable. Its cache attributes
+  come from the firmware's MTRR setup; no PAT override is applied.
+- The kernel image is re-protected page by page from the PE section table:
+  executable sections are RX, writable sections RW/NX, everything else R/NX.
+  W^X is enforced: a page that is both writable and executable in the PE
+  metadata is forced read-only executable.
+- The 4 KiB page below the kernel stack is unmapped as a guard page.
+- Nothing else is mapped: no user space, no MMIO beyond the framebuffer, no
+  arbitrary virtual mappings.
 
-## From UEFI memory map to the page allocator
+Page-table pages themselves live in ordinary RAM and are identity-mapped.
 
-`pmm_init()` starts with every page marked used and releases only:
+## Paging interface (`src/paging.h`)
 
-| UEFI type | Policy |
+| Function | Purpose |
 |---|---|
-| `EfiConventionalMemory` | released to the PMM |
-| `EfiBootServicesCode` | released (no Boot Services remain) |
-| `EfiBootServicesData` | released (no Boot Services remain) |
-| `EfiLoaderCode` / `EfiLoaderData` | retained - holds the kernel image, stack and static buffers |
-| `EfiRuntimeServicesCode/Data` | retained - firmware may still need them |
-| `EfiACPIReclaimMemory` / `EfiACPIMemoryNVS` | retained - ACPI tables are kept |
-| `EfiReservedMemoryType` | retained |
-| `EfiMemoryMappedIO` / `MMIO_Port` | retained |
+| `paging_init(boot)` | Build the address space, protect the image, arm the guard, load CR3 |
+| `paging_map(va, pa, size, flags)` | Map a range; uses 2 MiB pages when aligned, splits as needed |
+| `paging_unmap(va, size)` | Unmap a range and reclaim empty page tables |
+| `paging_protect(va, size, flags)` | Change permissions (splits 2 MiB pages when necessary) |
+| `paging_query(va, &flags)` | Effective present/write/exec/huge/physical |
+| `paging_translate(va, &pa)` | Virtual to physical |
+| `paging_stats(&stats)` | Mapped pages, table pages, splits, unmaps |
 
-Pages beyond 4 GiB are counted in the firmware-map statistics but cannot be
-released because they are outside the bitmap.
+Implementation notes:
+
+- 4 levels: PML4, PDPT, PD, PT; 4 KiB and 2 MiB pages. 1 GiB pages are not
+  created and are rejected if encountered in an upper level.
+- Page tables come from the PMM, zeroed, and are returned to the PMM when an
+  unmap leaves a table empty.
+- TLB maintenance uses `invlpg` per changed page.
+- Every mapping failure is explicit (returns false); nothing is silently
+  ignored.
 
 ## Physical page allocator (PMM)
 
-- One bit per 4 KiB page, 1 = used, 0 = free.
-- Bitmap: `PMM_MAX_PAGES = 1 << 20` pages = 4 GiB -> **128 KiB** static array.
-- PFN 0 is never allocated.
-- First-fit contiguous allocation; every returned page is zeroed.
-- `pmm_free_pages` validates alignment and only frees pages that were allocated.
-- Statistics: managed, free, in use, live allocations, peak, failures.
+- One bit per 4 KiB page, 1 = used.
+- The bitmap is **sized from the firmware map**, not fixed: it covers every
+  RAM-like descriptor (conventional, loader, boot services, runtime services,
+  ACPI), so machines with RAM above 4 GiB are fully managed. A 64 TiB sanity
+  cap protects against absurd firmware values.
+- The bitmap is placed in the first suitable Conventional region that does not
+  start at physical address 0, and is never handed out. If no region fits, a
+  static 128 KiB bitmap manages the first 4 GiB and `mem` reports the fallback.
+- Allocation: first-fit with a rotating hint, contiguous runs, pages zeroed
+  before return. Freeing validates alignment and only clears allocated bits.
+- The firmware's live page tables are walked through CR3 at init and reserved,
+  so they cannot be recycled before the kernel switches address space.
 
 ## Kernel heap
 
-- `kmalloc` is a bump allocator: 16-byte aligned, never freed, no `kfree`.
-- It requests page chunks from the PMM on demand and never returns them.
-- Suitable for long-lived kernel objects only. A real allocator (slab/buddy) and
-  a reclaim path are future work.
+- Slab caches for 16, 32, 48, 64, 96, 128, 192, 256, 384, 512, 768 and 1024
+  byte payloads; one page per slab, objects carved from it.
+- Larger allocations get a run of pages.
+- Each allocation has a 16-byte header (magic, kind, class/alignment, size,
+  page count or offset) immediately before the payload. Payloads are 16-byte
+  aligned; `kmalloc_aligned` supports larger power-of-two alignments.
+- `kfree` validates the header, detects double frees and invalid frees, and
+  returns slab objects to their cache or pages to the PMM.
+- Empty slabs are not returned to the PMM yet (documented limitation).
+- The heap is **not IRQ-safe**; allocate only from kernel/process context.
+- C++ `operator new/delete` use `kmalloc`/`kfree`.
 
-## Static footprint (kernel)
+## Kernel stack
 
-| Item | Size |
-|---|---|
-| EFI image on disk | 44,032 bytes (~43 KiB) |
-| PMM bitmap | 128 KiB |
-| IDT | 4 KiB (256 gates, 48 populated) |
-| 8x16 font | 4 KiB |
-| GDT | 5 descriptors |
-| Serial RX ring | 128 events |
-| Keyboard queue | 64 bytes |
-| UEFI memory-map buffer (`boot.c`) | 128 KiB |
+- Defined in `src/arch/entry.asm`: a 4 KiB guard page followed by a 64 KiB
+  stack. `zenox_entry` switches from the firmware stack to this stack before
+  entering C.
+- The guard page is unmapped once paging is active; a stack overflow becomes a
+  page fault at the guard address, reported with an explicit hint.
 
-The kernel stack is the firmware-provided stack; there is no guard page yet.
+## Measured memory
 
-## Measured usage
-
-At **2048 MiB** guest RAM:
-
-```
-Conventional RAM   : 1994.5 MiB   (510592 pages)
-Managed by ZENOX   : 2041.4 MiB   (522618 pages, incl. reclaimed boot services)
-Free               : 2041.4 MiB
-In use             :    0.0 MiB   (no PMM allocations at the prompt)
-```
-
-At **256 MiB** guest RAM: 249.4 MiB managed, 63,867 pages free.
+| Guest RAM | Conventional | Managed | Free | Addressable limit | PMM bitmap | Firmware tables |
+|---|---|---|---|---|---|---|
+| 256 MiB | 202.3 MiB | 249.3 MiB | 245.2 MiB | 256 MiB | 8 KiB | 1027 pages |
+| 2048 MiB | 1994.3 MiB | 2041.3 MiB | 2037.2 MiB | 2048 MiB | 64 KiB | 1027 pages |
+| 5120 MiB | 5066.3 MiB | 5113.3 MiB | - | 7168 MiB | 224 KiB | 1027 pages |
 
 Notes:
 
-- "In use" counts PMM allocations only. The kernel image and stack live in
-  LoaderCode memory, which is outside the managed set, so it does not appear
-  there.
-- The "Firmware map total" reported by `mem` (about 14.6 GiB at 2 GiB RAM) is
-  the sum of *all* descriptor ranges, including the PCI MMIO hole and reserved
-  regions. It is not usable RAM; conventional RAM is the meaningful number.
+- "Managed" includes Boot Services memory reclaimed after `ExitBootServices`.
+- "Free" is taken at the prompt after the self-tests.
+- The 5 GiB guest has RAM above 4 GiB and was verified to be managed (the
+  addressable limit is 7 GiB because QEMU places the upper RAM window there).
+- The kernel image is ~56 KiB and the static tables (IDT, font, stack, bitmap
+  fallback) are well under 300 KiB.
 
 ## The 2 GB target
 
-The base kernel uses well under 50 MiB of actual RAM (the image plus static
-tables plus a few heap pages), and OVMF reserves roughly 40-50 MiB during boot.
-2 GiB is comfortably supported and was verified end to end by the boot test.
-The hard part comes later: a browser engine, Wine prefixes and an Android
-runtime can each consume hundreds of MiB to a GiB. They must remain optional,
-lazily loaded components with per-component budgets (`docs/` and the
-`low-resource-optimization` skill).
+The base system uses a small fraction of 2 GiB (about 4 MiB of firmware tables
+plus the kernel image and a few heap pages). 2 GiB remains the supported
+minimum, verified by the full boot test. Compatibility runtimes, a browser or
+an Android runtime will dominate future usage and must stay optional and
+budgeted.
 
 ## Known limits
 
-- 4 GiB physical ceiling for allocation.
-- No virtual memory, no page protection, no copy-on-write, no swap.
-- No page cache, no slab, no per-process address spaces.
-- No NUMA or memory hotplug support.
+- Identity mapping only; no higher-half kernel or user address spaces.
+- No copy-on-write, demand paging, swap or page cache.
+- No 1 GiB pages.
+- Empty slabs are not reclaimed.
+- The heap is not IRQ-safe.
+- Fault recovery is only available to the explicit probe mechanism; all other
+  kernel faults are fatal.
 
 ## Roadmap
 
-1. Build kernel page tables and a higher-half mapping with W^X.
-2. Move the heap to a slab allocator and add guard pages.
-3. Per-process address spaces and copy-on-write.
-4. Reclaimable caches, then swap/zram on the distribution track.
+1. M3: APIC/IOAPIC, ACPI, SMP groundwork (proposed, not started).
+2. Per-process address spaces with copy-on-write once user mode exists.
+3. Slab reclamation and a reclaimable page cache.

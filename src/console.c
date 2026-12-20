@@ -437,3 +437,12 @@ void con_write(const char *s)
         con_putc(*s++);
     }
 }
+
+/* Framebuffer-only output: used by the panic path after serial output so a
+ * broken console cannot recurse through the mirror. */
+void con_write_fb_only(const char *s)
+{
+    while (*s) {
+        con_fb_putc(*s++, ZX_COLOR_RED);
+    }
+}

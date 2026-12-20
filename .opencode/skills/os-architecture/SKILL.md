@@ -19,7 +19,8 @@ boot phase  src/boot.c
    |  ExitBootServices()  -- no firmware services afterwards
 kernel core  src/kernel.c
    |  console  src/console.c  -> gfx (framebuffer) + serial (COM1 mirror)
-   |  memory   src/memory.c   -> PMM bitmap + bump heap
+   |  memory   src/memory.c   -> PMM bitmap + slab/page heap
+   |  paging   src/paging.c   -> 4-level address space, W^X, guard page
    |  cpu      src/cpu.c      -> GDT, IDT, 8259 PIC
    |  drivers  timer.c (PIT), keyboard.c (PS/2), serial.c (16550), rtc.c (CMOS), power.c (ACPI)
    |  shell    src/shell.c    -> interactive command loop (the only "userspace" today)
@@ -27,10 +28,11 @@ kernel core  src/kernel.c
 
 ## Key architectural decisions (do not break silently)
 
-1. **No paging.** Identity map; `pmm_alloc_pages()` returns a physical address that is
-   dereferenced directly. Any future higher-half or paging work is a major change that
-   touches `boot.c` (page tables before `ExitBootServices`), `bootinfo.h`, and every
-   pointer assumption in `memory.c`/`console.c`/`gfx.c`.
+1. **Identity-mapped paging (since M2).** The kernel owns a 4-level address space but
+   keeps phys == virt; `pmm_alloc_pages()` returns a physical address that is used
+   directly as a pointer. W^X, NX and a stack guard page are enforced. A higher-half or
+   per-process address space is a major change touching `paging.c`, `bootinfo.h` and
+   every pointer assumption in `memory.c`/`console.c`/`gfx.c`.
 2. **UEFI is abandoned, not reused.** After `ExitBootServices` no Runtime Services are
    called. ACPI RSDP is only stored; AML is not parsed. `power.c` uses fixed ACPI ports
    (see `src/power.c`) rather than ACPI tables.
@@ -41,8 +43,10 @@ kernel core  src/kernel.c
    Long work must not run in interrupt context (no reentrancy protection).
 5. **Console is dual-sink.** `kprintf`/`con_putc` writes to the framebuffer terminal and
    mirrors to COM1. `serial_write` is raw and used before `console_init` and for raw output.
-6. **Memory is static or never-freed.** `kmalloc` is a bump allocator; no `kfree`.
-   Long-lived structures are static arrays.
+6. **Heap and PMM are explicit.** Since M2, `kmalloc`/`kfree` use slab caches plus page
+   runs, and the PMM bitmap covers all firmware-reported RAM. Empty slabs are not
+   reclaimed yet and the heap is not IRQ-safe; long-lived structures may still be static
+   arrays.
 7. **No userspace, no syscalls yet.** GDT reserves selectors 0x18 (user data) and 0x20
    (user code). The shell runs in ring 0 in the same address space. `isr.asm` does not
    `swapgs` and always uses kernel CS/SS via `iretq` from the same ring.
@@ -62,7 +66,7 @@ tools/test_boot.py   headless QEMU integration test
 tools/fetch-tools.ps1
 build.ps1       builds build/esp/EFI/BOOT/BOOTX64.EFI + build/zenox.map
 run.ps1         interactive QEMU launcher (serial stdio, monitor none, -vga std)
-docs/           design docs (currently empty)
+docs/           architecture, boot, memory, C++ and skills documentation
 build/          generated artifacts (esp/, obj/, *.log, screenshots)
 ```
 
@@ -75,6 +79,7 @@ build/          generated artifacts (esp/, obj/, *.log, screenshots)
 | New IRQ source | `src/cpu.c` (`isr_dispatch`), stub tables in `isr.asm`, driver module, `kernel.c` unmask |
 | New shell command | `src/shell.c` (`g_cmds[]` + `cmd_*`) |
 | New allocator/memory policy | `src/memory.c/.h` |
+| Page tables / protection   | `src/paging.c/.h`, `src/fault.c/.h` |
 | Output formatting / palette | `src/console.c/.h`, `src/font8x16.c` |
 | New tool / test step | `tools/test_boot.py` |
 

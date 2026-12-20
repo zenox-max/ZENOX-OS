@@ -10,7 +10,8 @@ UEFI firmware (OVMF)
   -> efi_entry()                 src/boot.c
        Boot Services: GOP, memory map, RSDP, loaded-image info
        ExitBootServices()
-  -> zenox_entry(&boot_info)     src/kernel.c   (never returns to firmware)
+  -> zenox_entry(&boot_info)     src/arch/entry.asm  (switches to the guarded kernel stack)
+       kernel_main()             src/kernel.c     (never returns to firmware)
        serial, framebuffer console, memory, CPU tables, interrupts, timer, shell
 ```
 
@@ -69,12 +70,14 @@ pointer is ever stored in `boot_info_t`.
 | 5 | `pmm_init(&memmap)` | needed before any allocation |
 | 6 | boot banner | identity, image address, firmware |
 | 7 | `cpu_init()` | GDT/IDT/PIC before interrupts |
-| 8 | `timer_init()` | PIT channel 0 |
-| 9 | `keyboard_init()` | PS/2 controller drain |
-| 10 | `serial_enable_irq()` | UART receive interrupt |
-| 11 | unmask IRQ0/1/4, `sti` | only now may interrupts arrive |
-| 12 | `timer_calibrate_tsc()` | 200 ms window against the PIT |
-| 13 | `shell_run()` | never returns |
+| 8 | `power_init(rsdp)` | cache the ACPI PM1a control port before firmware tables become unreachable |
+| 9 | `paging_init(&g_boot)` | build the address space, W^X, guard page, load CR3 |
+| 10 | `timer_init()` | PIT channel 0 |
+| 11 | `keyboard_init()` | PS/2 controller drain |
+| 12 | `serial_enable_irq()` | UART receive interrupt |
+| 13 | unmask IRQ0/1/4, `sti` | only now may interrupts arrive |
+| 14 | `timer_calibrate_tsc()` | 200 ms window against the PIT |
+| 15 | `shell_run()` | never returns |
 
 The boot log is mirrored to COM1 and to the framebuffer.
 

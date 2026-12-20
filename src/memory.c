@@ -1,5 +1,6 @@
 #include "memory.h"
 #include "efi.h"
+#include "io.h"
 #include "string.h"
 #include <stdbool.h>
 
@@ -25,6 +26,31 @@ static uint64_t  g_alloc_failures;
 
 static uint64_t  g_type_pages[16];
 static uint64_t  g_total_bytes;
+static uint64_t  g_fw_table_pages;
+
+#define PMM_MAX_TABLE_PAGES 4096
+static uint64_t g_fw_tables[PMM_MAX_TABLE_PAGES];
+
+/*
+ * The firmware's active page tables may live in Boot Services memory that
+ * pmm_init() releases. Collect every table page reachable from CR3 and mark
+ * them used so they cannot be recycled before paging_init() switches CR3.
+ */
+static void collect_fw_tables(uint64_t table, int level, uint64_t *count)
+{
+    if (table == 0 || *count >= PMM_MAX_TABLE_PAGES) {
+        return;
+    }
+    g_fw_tables[(*count)++] = table >> 12;
+    const uint64_t *entries = (const uint64_t *)(uintptr_t)table;
+    for (int i = 0; i < 512; i++) {
+        uint64_t e = entries[i];
+        if (!(e & 1u) || level == 1 || (e & (1ull << 7))) {
+            continue;
+        }
+        collect_fw_tables(e & 0x000FFFFFFFFFF000ull, level - 1, count);
+    }
+}
 
 static inline bool bit_test(const uint64_t *bm, uint64_t idx)
 {
@@ -134,8 +160,12 @@ void pmm_init(const zx_memmap_t *mm)
         if (d->Type != EfiConventionalMemory) {
             continue;
         }
-        if (d->NumberOfPages >= bitmap_pages &&
-            d->PhysicalStart + bitmap_pages * PAGE_SIZE <= g_max_pfn * PAGE_SIZE) {
+        /* Never host the bitmap at physical address 0: it is indistinguishable
+         * from a NULL pointer and the low page is not managed anyway. */
+        if (d->PhysicalStart == 0 || d->NumberOfPages < bitmap_pages) {
+            continue;
+        }
+        if (d->PhysicalStart + bitmap_pages * PAGE_SIZE <= g_max_pfn * PAGE_SIZE) {
             g_bitmap = (uint64_t *)(uintptr_t)d->PhysicalStart;
             g_bitmap_pfn = d->PhysicalStart >> 12;
             g_bitmap_pages = bitmap_pages;
@@ -149,6 +179,7 @@ void pmm_init(const zx_memmap_t *mm)
             g_max_pfn = PMM_STATIC_PAGES;
         }
         g_bitmap = g_static_bitmap;
+        g_bitmap_dynamic = false;
         bitmap_bytes = ((g_max_pfn + 63u) / 64u) * 8u;
         bitmap_pages = 0;
     }
@@ -171,6 +202,18 @@ void pmm_init(const zx_memmap_t *mm)
         if (!bit_test(g_bitmap, pfn)) {
             bit_set(g_bitmap, pfn);
             g_free_pages--;
+        }
+    }
+
+    /* Keep the firmware's live page tables out of the free pool. */
+    uint64_t table_count = 0;
+    collect_fw_tables(read_cr3() & 0x000FFFFFFFFFF000ull, 3, &table_count);
+    for (uint64_t i = 0; i < table_count; i++) {
+        uint64_t pfn = g_fw_tables[i];
+        if (pfn < g_max_pfn && !bit_test(g_bitmap, pfn)) {
+            bit_set(g_bitmap, pfn);
+            g_free_pages--;
+            g_fw_table_pages++;
         }
     }
 
@@ -510,6 +553,7 @@ void pmm_stats(mem_stats_t *out)
     out->max_phys_bytes = g_max_pfn * PAGE_SIZE;
     out->bitmap_bytes = g_bitmap ? ((g_max_pfn + 63u) / 64u) * 8u : 0;
     out->bitmap_pages = g_bitmap_pages;
+    out->fw_table_pages = g_fw_table_pages;
     out->bitmap_dynamic = g_bitmap_dynamic ? 1 : 0;
 
     out->heap_live_bytes = g_heap_live_bytes;

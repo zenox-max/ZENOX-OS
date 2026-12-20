@@ -36,7 +36,9 @@ Every change must be verifiable in it before hardware is involved.
 - QEMU monitor commands: `sendkey`, `screendump`, `info registers`, `info mem`,
   `info mtree`, `info irq`, `info status`, `xp`.
 - Serial console pitfalls: buffering, CR/LF translation, reading concurrently
-  from the process pipe without deadlocking.
+  from the process pipe without deadlocking. On Windows, QEMU's stdio backend
+  drops bytes from bursts and a lone CR, so the ZenoxOS harness uses a TCP
+  serial chardev and sends LF.
 - Process management: always terminate QEMU on failure; unique monitor ports.
 - PE/COFF inspection with `llvm-readobj` when the firmware refuses the image.
 
@@ -65,7 +67,7 @@ Every change must be verifiable in it before hardware is involved.
 ## Testing and verification
 
 - Boot to shell, run a command, inject a key, take a screenshot, power off.
-- 2 GB, 512 MB and 4 GB RAM runs.
+- 256 MiB, 2 GiB and 5 GiB RAM runs (the last exercises memory above 4 GiB).
 - Multiple display modes and pixel formats.
 - Network on/off; devices added one at a time.
 - Deliberate panic test: exception output is correct.

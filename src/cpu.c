@@ -5,6 +5,8 @@
 #include "timer.h"
 #include "keyboard.h"
 #include "serial.h"
+#include "fault.h"
+#include "memory.h"
 
 #define PIC1_CMD  0x20
 #define PIC1_DATA 0x21
@@ -137,6 +139,11 @@ void cpu_init(void)
 
 void isr_dispatch(interrupt_frame_t *frame)
 {
+    if (frame->vector == 14 || frame->vector == 13) {
+        if (fault_recover(frame)) {
+            return; /* probe fault: the frame now resumes the recovery path */
+        }
+    }
     if (frame->vector < 32) {
         exception_handler(frame);
         return; /* not reached */
@@ -167,34 +174,96 @@ static const char *const g_exception_names[32] = {
     "Security Exception (#SX)",    "Reserved (31)"
 };
 
+static char   g_panic_buf[2048];
+static size_t g_panic_len;
+static volatile int g_panicking;
+
+static void panic_printf(const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    int n = kvsnprintf(g_panic_buf + g_panic_len, sizeof(g_panic_buf) - g_panic_len, fmt, ap);
+    va_end(ap);
+    if (n > 0) {
+        size_t room = sizeof(g_panic_buf) - g_panic_len;
+        g_panic_len += ((size_t)n < room) ? (size_t)n : room - 1u;
+    }
+}
+
 void exception_handler(interrupt_frame_t *frame)
 {
+    if (g_panicking) {
+        serial_write("\r\n[panic] nested fault while reporting - halted\r\n");
+        for (;;) {
+            cpu_cli();
+            cpu_hlt();
+        }
+    }
+    g_panicking = 1;
+
     const char *name = frame->vector < 32 ? g_exception_names[frame->vector] : "Unknown";
     uint64_t cr2 = read_cr2();
+    uint64_t cr3;
+    __asm__ volatile("mov %%cr3, %0" : "=r"(cr3));
 
-    kprintf("\n");
-    con_set_color(ZX_COLOR_RED);
-    kprintf("!! KERNEL PANIC: unhandled CPU exception %llu - %s\n",
-            (unsigned long long)frame->vector, name);
-    con_reset_color();
-    kprintf("   error code : 0x%016llx\n", (unsigned long long)frame->error_code);
-    kprintf("   RIP        : %p   CS : 0x%04llx   RFLAGS : %p\n",
-            (void *)(uintptr_t)frame->rip, (unsigned long long)frame->cs,
-            (void *)(uintptr_t)frame->rflags);
-    kprintf("   RSP        : %p   SS : 0x%04llx   CR2    : %p\n",
-            (void *)(uintptr_t)frame->rsp, (unsigned long long)frame->ss,
-            (void *)(uintptr_t)cr2);
-    kprintf("   RAX : %p   RBX : %p   RCX : %p\n",
-            (void *)(uintptr_t)frame->rax, (void *)(uintptr_t)frame->rbx, (void *)(uintptr_t)frame->rcx);
-    kprintf("   RDX : %p   RSI : %p   RDI : %p\n",
-            (void *)(uintptr_t)frame->rdx, (void *)(uintptr_t)frame->rsi, (void *)(uintptr_t)frame->rdi);
-    kprintf("   RBP : %p   R8  : %p   R9  : %p\n",
-            (void *)(uintptr_t)frame->rbp, (void *)(uintptr_t)frame->r8, (void *)(uintptr_t)frame->r9);
-    kprintf("   R10 : %p   R11 : %p   R12 : %p\n",
-            (void *)(uintptr_t)frame->r10, (void *)(uintptr_t)frame->r11, (void *)(uintptr_t)frame->r12);
-    kprintf("   R13 : %p   R14 : %p   R15 : %p\n",
-            (void *)(uintptr_t)frame->r13, (void *)(uintptr_t)frame->r14, (void *)(uintptr_t)frame->r15);
-    kprintf("System halted. Reset or power off the machine.\n");
+    g_panic_len = 0;
+    panic_printf("\r\n!! KERNEL PANIC: unhandled CPU exception %llu - %s\r\n",
+                 (unsigned long long)frame->vector, name);
+    panic_printf("   error code : 0x%016llx\r\n", (unsigned long long)frame->error_code);
+    panic_printf("   RIP        : %p   CS : 0x%04llx   RFLAGS : %p\r\n",
+                 (void *)(uintptr_t)frame->rip, (unsigned long long)frame->cs,
+                 (void *)(uintptr_t)frame->rflags);
+    panic_printf("   RSP        : %p   SS : 0x%04llx   CR2    : %p\r\n",
+                 (void *)(uintptr_t)frame->rsp, (unsigned long long)frame->ss,
+                 (void *)(uintptr_t)cr2);
+    panic_printf("   CR3        : %p\r\n", (void *)(uintptr_t)cr3);
+    panic_printf("   RAX : %p   RBX : %p   RCX : %p\r\n",
+                 (void *)(uintptr_t)frame->rax, (void *)(uintptr_t)frame->rbx,
+                 (void *)(uintptr_t)frame->rcx);
+    panic_printf("   RDX : %p   RSI : %p   RDI : %p\r\n",
+                 (void *)(uintptr_t)frame->rdx, (void *)(uintptr_t)frame->rsi,
+                 (void *)(uintptr_t)frame->rdi);
+    panic_printf("   RBP : %p   R8  : %p   R9  : %p\r\n",
+                 (void *)(uintptr_t)frame->rbp, (void *)(uintptr_t)frame->r8,
+                 (void *)(uintptr_t)frame->r9);
+    panic_printf("   R10 : %p   R11 : %p   R12 : %p\r\n",
+                 (void *)(uintptr_t)frame->r10, (void *)(uintptr_t)frame->r11,
+                 (void *)(uintptr_t)frame->r12);
+    panic_printf("   R13 : %p   R14 : %p   R15 : %p\r\n",
+                 (void *)(uintptr_t)frame->r13, (void *)(uintptr_t)frame->r14,
+                 (void *)(uintptr_t)frame->r15);
+
+    if (frame->vector == 14) {
+        uint64_t ec = frame->error_code;
+        const char *kind;
+        if (ec & 0x10u) {
+            kind = "instruction fetch from a non-executable page (W^X / NX)";
+        } else if ((ec & 0x1u) && (ec & 0x2u)) {
+            kind = "write to a read-only page (W^X / protection)";
+        } else if ((ec & 0x1u) == 0) {
+            kind = "access to a non-present page";
+        } else if (ec & 0x8u) {
+            kind = "reserved bit set in a page-table entry (kernel bug)";
+        } else {
+            kind = "protection violation";
+        }
+        panic_printf("   #PF cause  : %s\r\n", kind);
+        panic_printf("   #PF flags  : %s, %s, %s\r\n",
+                     (ec & 1u) ? "present" : "not-present",
+                     (ec & 2u) ? "write" : "read",
+                     (ec & 4u) ? "user" : "kernel");
+        extern uint8_t kernel_stack_guard[];
+        uint64_t guard = (uint64_t)(uintptr_t)kernel_stack_guard;
+        if (cr2 >= guard && cr2 < guard + PAGE_SIZE) {
+            panic_printf("   hint       : kernel stack overflow (guard page)\r\n");
+        }
+    }
+
+    panic_printf("System halted. Reset or power off the machine.\r\n");
+
+    /* Serial first: the framebuffer may be exactly what is broken. */
+    serial_write(g_panic_buf);
+    con_write_fb_only(g_panic_buf);
 
     for (;;) {
         cpu_cli();

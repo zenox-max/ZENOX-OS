@@ -45,6 +45,7 @@ int      console_cursor_col(void);
 
 /* Framebuffer-only primitives used by the shell line editor. */
 void     con_fb_putc(char c, uint32_t fg);
+void     con_write_fb_only(const char *s);
 void     con_move_cursor(int row, int col);
 void     con_clear_eol(void);
 

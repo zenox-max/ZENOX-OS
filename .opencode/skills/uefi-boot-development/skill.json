@@ -1,0 +1,36 @@
+{
+  "id": "uefi-boot-development",
+  "name": "ZenoxOS UEFI Boot Development",
+  "version": "1.0.0",
+  "description": "UEFI firmware and boot chain engineering for ZenoxOS on x86-64: PE32+ EFI images, GOP framebuffer handover, memory-map capture, ACPI RSDP discovery, ExitBootServices, Secure Boot and boot media.",
+  "project": "ZenoxOS",
+  "category": "operating-system-development",
+  "architecture": "x86_64",
+  "boot_protocol": "UEFI",
+  "languages": ["C", "Assembly"],
+  "responsibilities": [
+    "UEFI application entry and protocol use",
+    "GOP framebuffer selection and handover",
+    "Memory map capture before ExitBootServices",
+    "ACPI RSDP discovery",
+    "ExitBootServices transition",
+    "ESP layout and boot media",
+    "Secure Boot readiness"
+  ],
+  "integrations": [
+    "os-architecture",
+    "kernel-development",
+    "x86-64-assembly",
+    "graphics-display-engineering",
+    "qemu-kernel-testing"
+  ],
+  "testing": {
+    "environment": "QEMU + OVMF",
+    "required": true
+  },
+  "safety": {
+    "protect_existing_code": true,
+    "require_verification": true,
+    "avoid_unverified_implementations": true
+  }
+}

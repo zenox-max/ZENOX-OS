@@ -14,106 +14,109 @@ Last updated: 2026-12-20
 
 - **M0 - foundation**: complete. Boot under QEMU/OVMF (q35), git, ISO
   generation, architecture/boot/memory docs.
-- **M1 - C++ freestanding foundation**: complete. C++20 flags, minimal runtime,
-  `timer` pilot conversion, C++ self-test.
-- **M2 - paging and memory protection**: **complete**.
+- **M1 - C++ freestanding foundation**: complete.
+- **M2 - paging and memory protection**: complete.
+- **M3 - platform and interrupt-controller modernization**: **complete**.
 
-## M2 summary
+## M3 summary
 
-- **PMM**: the bitmap now covers the whole firmware-reported RAM extent (not
-  just 4 GiB), is sized and hosted dynamically in conventional RAM, uses a
-  rotating first-fit hint, reserves the firmware's live page tables, and has a
-  documented static 4 GiB fallback.
-- **Paging**: 4-level page tables, 4 KiB and 2 MiB pages, map/unmap/protect/
-  query/translate, page-table allocation and reclamation, TLB invalidation.
-- **Protection**: NX enabled, CR0.WP enabled, W^X enforced on the kernel image
-  (RX text, R/NX rodata, RW/NX data and bss), all other RAM RW/NX, framebuffer
-  RW/NX, stack guard page unmapped.
-- **Heap**: slab caches for 16..1024 bytes plus page runs for large
-  allocations, `kmalloc`/`kzalloc`/`kmalloc_aligned`/`kfree`, double-free and
-  invalid-free detection, statistics, and C++ `new`/`delete` wired to it.
-- **Faults**: detailed #PF diagnostics (CR2, decoded error bits, cause,
-  guard-page hint, registers, CR3) and recoverable fault probes for tests.
-- **Diagnostics**: new `memmap` shell command; `mem` reports the addressable
-  limit, bitmap, firmware tables and heap state.
+- **ACPI** (`src/acpi.c`): RSDP validation (signature, v1 and extended
+  checksums), XSDT/RSDT enumeration, per-table signature/length/checksum
+  validation, FADT (SCI, PM1a_CNT, PM timer, reset register), MADT (LAPIC base
+  and override, CPUs incl. x2APIC entries, I/O APICs, interrupt source
+  overrides) and HPET (base, period, comparators, counter width).
+- **Interrupt controllers** (`src/apic.c`, `src/irq.c`): xAPIC LAPIC enabled
+  via `IA32_APIC_BASE`; I/O APIC redirection entries with MADT GSI translation,
+  polarity and trigger; a 256-entry vector registry with one owner per vector;
+  correct LAPIC/PIC EOI; spurious APIC and PIC handling; documented 8259 PIC
+  fallback.
+- **IDT**: all 256 vectors now have generated stubs and present gates (was 48).
+- **Timers** (`src/timer.cpp`): TSC and APIC timer calibrated against a polled
+  PIT channel-2 window (no interrupts needed); LAPIC timer periodic tick, or
+  TSC-deadline one-shot when the CPU exposes it (CPUID.01H:ECX[24]); PIT
+  fallback. One-shot `tsc_deadline_rearm()` is the tickless-idle groundwork.
+- **SMP groundwork** (`src/smp.c`): MADT processor enumeration, per-CPU data,
+  BSP identification by LAPIC id, a guarded 64 KiB stack prepared for every
+  enabled secondary. APs stay parked; only the BSP runs.
+- **Diagnostics**: new `acpi`, `irq` and `cpus` shell commands; idle residency
+  and handler duration measured in TSC cycles (true hardware interrupt latency
+  is not claimed).
 
 ## Build status
 
 - `.\build.ps1` - **passing**. Produces
-  `build/esp/EFI/BOOT/BOOTX64.EFI` (57,344 bytes, PE32+, EFI application,
-  entry `efi_entry`) and `build/zenox.iso` (8,499,200 bytes).
+  `build/esp/EFI/BOOT/BOOTX64.EFI` (74,240 bytes, PE32+, EFI application,
+  entry `efi_entry`) and `build/zenox.iso` (8,517,632 bytes).
 - Toolchain: Clang 23.1.7, NASM 3.02, lld-link 23.1.7, QEMU 11.2.0, Python 3.15.
 
 ## Test results (verified)
 
-| Test | Result |
+| Configuration | Result |
 |---|---|
-| `python tools\test_boot.py` (ESP, 256 MiB) | **17/17 checks passed** |
-| `python tools\test_boot.py --iso` | **17/17 checks passed** |
-| `python tools\test_boot.py --memory 2048` | **17/17 checks passed** |
-| `python tools\test_boot.py --memory 5120` (RAM above 4 GiB) | **17/17 checks passed** |
-| Kernel `selftest` | **12/12 suites passed** |
-| `python tools\validate_skills.py` | 20 skills valid |
+| ESP, 256 MiB | **20/20 boot checks**, 15/15 self-tests |
+| ISO, 256 MiB | **20/20 boot checks**, 15/15 self-tests |
+| ESP, 2048 MiB | **20/20 boot checks**, 15/15 self-tests |
+| ESP, 5120 MiB (RAM above 4 GiB) | **20/20 boot checks**, 15/15 self-tests |
+| ESP, `-smp 2` | **20/20 boot checks**, 15/15 self-tests |
+| ESP, `-cpu max` | **20/20 boot checks**, 15/15 self-tests |
 
-The kernel self-tests now cover: strings, framebuffer geometry, PMM, heap
-(slab/large/aligned/free/reuse/double-free), IDT, PIT timer, RTC, CPUID/TSC,
-COM1/i8042, virtual memory and page tables (map/query/translate/protect/unmap,
-2 MiB split, table reclamation), memory protection and fault recovery (W^X
-image, NX exec blocked, read-only write blocked, guard page), and the C++
-freestanding runtime.
+The 15 kernel self-test suites: strings, framebuffer, PMM, heap
+(slab/large/aligned/free/reuse/double-free), IDT (256 gates), timer accuracy,
+RTC, CPUID/TSC, COM1/i8042, paging, protection and fault recovery, ACPI
+discovery/validation, APIC + vector registry (incl. spurious path and PIC
+fallback registration), SMP topology, C++ runtime.
+
+## Verified limitations
+
+- **TSC-deadline**: implemented and detected, but QEMU TCG (even `-cpu max`)
+  does not expose the CPUID feature, so only the periodic-LAPIC fallback could
+  be exercised. Real hardware or KVM is required to test the deadline path.
+- **Legacy PIC boot**: cannot be boot-tested under OVMF because the firmware
+  itself requires the local APIC (`-cpu qemu64,-apic` and `-machine
+  q35,acpi=off` both fail before reaching the kernel). The PIC registration
+  path is unit-tested instead.
+- HPET is discovered and validated but not yet used for timekeeping.
+- x2APIC is detected but not enabled; no MSI/MSI-X, no IPIs.
+- Secondary processors are parked; ZenoxOS executes on one CPU.
 
 ## Bugs found and fixed
 
-**M0**
+**M0**: OVMF pflash hang on `pc`; GDT segment-selector bug; serial burst loss;
+test assertion bugs.
 
-1. OVMF 4 MiB pflash hang on the default `pc` machine - fixed with `q35`.
-2. `gdt_flush` loaded data segment registers with the code selector - fixed.
-3. Serial burst loss (IRQ edge plus Windows stdio) - fixed with an IIR drain,
-   polling fallback, ELCR configuration and a TCP serial harness.
-4. Wrong RTC and keyboard test assertions.
+**M1**: C++20 volatile increment warning.
 
-**M1**
+**M2**: framebuffer and RAM mappings missing `PTE_WRITE`; writable kernel pages
+missing `PTE_NX`; PMM bitmap placed at physical address 0 masquerading as NULL.
 
-5. C++20 deprecation of `++` on a volatile object in `timer.cpp`.
+**M3**: none open. Improvements made during the milestone: calibration moved to
+a polled PIT window (independent of interrupts and more accurate), and the
+panic path de-duplicated on serial.
 
-**M2**
+## Other known limitations
 
-6. Framebuffer identity mapping lacked `PTE_WRITE` (found by the new panic
-   diagnostics: CR2 in the framebuffer, error code 3).
-7. RAM identity mapping lacked `PTE_WRITE` (found by the PMM self-test).
-8. Writable kernel image pages were mapped without `PTE_NX`, violating W^X
-   (found by the new protection self-test).
-9. The PMM bitmap was placed at physical address 0, which is indistinguishable
-   from NULL; the fallback silently clamped the allocator to 4 GiB while stats
-   claimed a dynamic bitmap. Found by the 5 GiB boot test; fixed by skipping
-   address 0 and by clearing the dynamic flag in the fallback.
+- Identity-mapped kernel only; no per-process address spaces, user mode or
+  copy-on-write.
+- Empty slab pages are not reclaimed; the heap is not IRQ-safe.
+- No 1 GiB pages, swap, page cache or demand paging.
+- Fault recovery only for explicit probes; other kernel faults are fatal.
+- The `tools/ovmf` blobs are unused and can be removed after review.
 
-## Known bugs / limitations
+## Next milestone (M4) - proposed, awaiting authorization
 
-- Identity-mapped kernel only: no higher-half kernel, no per-process address
-  spaces, user mode or copy-on-write.
-- Empty slab pages are not returned to the PMM yet.
-- The kernel heap is not IRQ-safe.
-- No 1 GiB pages; no swap, page cache or demand paging.
-- Fault recovery is available only to explicit probes; all other kernel faults
-  are fatal by design.
-- Serial bulk paste is bounded by the 128-event RX ring.
-- The `tools/ovmf` firmware blobs are unused (QEMU's firmware is used) and can
-  be removed after review.
+**Execution model: threads, scheduler, syscalls and user mode**
 
-## Next milestone (M3) - proposed, awaiting authorization
+1. Kernel threads with per-task kernel stacks and guard pages.
+2. Preemptive round-robin/priority scheduler driven by the APIC timer.
+3. Blocking primitives: wait queues, mutexes, sleep/wake.
+4. TSS + IST stacks and a syscall entry path (`syscall`/`sysret`).
+5. Per-process address spaces (extending `paging.c`) and an ELF loader.
+6. User mode with validated syscall arguments; shell eventually moves to user.
+7. Tests: two-thread preemption, sleep/wake, lost-wakeup, stack overflow,
+   user/kernel isolation, and the full existing matrix kept green.
 
-Platform and interrupt-controller modernization:
-
-1. ACPI table parsing (MADT, FADT, HPET) with validated structures.
-2. Local APIC + IOAPIC instead of the 8259 PIC; per-vector routing and EOI.
-3. TSC-deadline or APIC timer and a tickless idle design.
-4. SMP discovery and AP bring-up groundwork (no scheduler yet).
-5. Keep the boot tests green on ESP, ISO, 2 GiB and above-4 GiB guests.
-6. Document the vector registry and measured interrupt latency.
-
-Later: processes and syscalls (M4), storage and VFS (M5), networking (M6),
-desktop bridge.
+Exit criteria: two isolated user processes run concurrently under a
+preemptive scheduler, with all prior boot/protection/ACPI/APIC tests passing.
 
 ## Dependencies
 
@@ -124,4 +127,4 @@ desktop bridge.
 Existing kernel code is mostly C11 + NASM. Since M1, new kernel components may
 be C++20 under the freestanding policy in `docs/cpp-freestanding-plan.md` (no
 hosted library, exceptions or RTTI). `timer` is the verified pilot conversion;
-migration is incremental and always tested, never a big-bang rewrite.
+migration is incremental and always tested.

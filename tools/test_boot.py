@@ -226,6 +226,11 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--qemu", default=None)
     ap.add_argument("--memory", type=int, default=256, help="guest RAM in MiB (default 256)")
+    ap.add_argument("--smp", type=int, default=1, help="guest CPU count (default 1)")
+    ap.add_argument("--cpu", default=None, help="QEMU CPU model or model+features, e.g. max or qemu64,-apic")
+    ap.add_argument("--machine", default="q35", help="QEMU machine (default q35)")
+    ap.add_argument("--qemu-arg", action="append", default=[],
+                    help="extra QEMU argument, repeatable (pass as --qemu-arg=-no-acpi)")
     ap.add_argument("--monitor-port", type=int, default=4567)
     ap.add_argument("--serial-port", type=int, default=4568)
     ap.add_argument("--iso", action="store_true", help="boot build/zenox.iso from CD-ROM instead of the ESP directory")
@@ -252,7 +257,7 @@ def main():
     cmd = [
         qemu,
         "-m", "%dM" % args.memory,
-        "-machine", "q35",
+        "-machine", args.machine,
         "-drive", "if=pflash,format=raw,readonly=on,file=%s" % code_fd,
         "-drive", "if=pflash,format=raw,file=%s" % vars_test,
     ]
@@ -263,6 +268,11 @@ def main():
         cmd += ["-cdrom", iso]
     else:
         cmd += ["-drive", "format=raw,file=fat:rw:%s" % ESP]
+    if args.smp > 1:
+        cmd += ["-smp", str(args.smp)]
+    if args.cpu:
+        cmd += ["-cpu", args.cpu]
+    cmd += args.qemu_arg
     cmd += [
         "-vga", "std",
         "-net", "none",
@@ -331,6 +341,15 @@ def main():
 
         out = run_cmd("date")
         check("RTC date plausible", re.search(r"CMOS RTC \(UTC\): 20\d\d-\d\d-\d\d \d\d:\d\d:\d\d", out) is not None)
+
+        out = run_cmd("acpi")
+        check("acpi reports validated tables", "RSDP revision" in out and "FADT" in out and "MADT" in out)
+
+        out = run_cmd("irq")
+        check("irq reports vectors and controller", "Interrupt architecture" in out and "Vector registry" in out and "lapic-timer" in out)
+
+        out = run_cmd("cpus")
+        check("cpus reports processor topology", "Processor topology" in out and "BSP" in out)
 
         out = run_cmd("echo hello zenox")
         check("echo returns text", "\nhello zenox" in out.replace("\r\n", "\n"))

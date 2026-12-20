@@ -14,6 +14,8 @@ uint64_t timer_seconds(void);
 void     timer_wait_ticks(uint64_t n);
 void     timer_calibrate_tsc(void);
 uint64_t timer_tsc_khz(void);
+bool     timer_uses_apic(void);
+bool     timer_uses_tsc_deadline(void);
 
 #ifdef __cplusplus
 }

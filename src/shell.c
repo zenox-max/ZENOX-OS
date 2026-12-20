@@ -5,6 +5,10 @@
 #include "memory.h"
 #include "paging.h"
 #include "fault.h"
+#include "acpi.h"
+#include "apic.h"
+#include "irq.h"
+#include "smp.h"
 #include "timer.h"
 #include "cpu.h"
 #include "io.h"
@@ -40,6 +44,9 @@ static int cmd_echo(int argc, char **argv);
 static int cmd_logo(int argc, char **argv);
 static int cmd_mem(int argc, char **argv);
 static int cmd_memmap(int argc, char **argv);
+static int cmd_acpi(int argc, char **argv);
+static int cmd_irq(int argc, char **argv);
+static int cmd_cpus(int argc, char **argv);
 static int cmd_poweroff(int argc, char **argv);
 static int cmd_reboot(int argc, char **argv);
 static int cmd_selftest(int argc, char **argv);
@@ -55,6 +62,9 @@ static const cmd_t g_cmds[] = {
     { "logo",     NULL,   "Print the ZENOX banner",                       cmd_logo     },
     { "mem",      NULL,   "Memory map summary and allocator statistics",  cmd_mem      },
     { "memmap",   NULL,   "List the firmware memory descriptors",          cmd_memmap   },
+    { "acpi",     NULL,   "ACPI tables and discovered hardware topology",  cmd_acpi     },
+    { "irq",      NULL,   "Interrupt controller, vector registry, latency", cmd_irq      },
+    { "cpus",     NULL,   "Processor topology from the MADT",              cmd_cpus     },
     { "poweroff", "off",  "Power off the machine via ACPI",               cmd_poweroff },
     { "reboot",   NULL,   "Reset the machine",                            cmd_reboot   },
     { "selftest", NULL,   "Run the kernel self-test suite",               cmd_selftest },
@@ -229,6 +239,8 @@ static int cmd_cpu(int argc, char **argv)
     if (ecx & (1u << 9))  append_feature(feats, sizeof(feats), "SSSE3");
     if (ecx & (1u << 19)) append_feature(feats, sizeof(feats), "SSE4.1");
     if (ecx & (1u << 20)) append_feature(feats, sizeof(feats), "SSE4.2");
+    if (ecx & (1u << 21)) append_feature(feats, sizeof(feats), "x2APIC");
+    if (ecx & (1u << 24)) append_feature(feats, sizeof(feats), "TSC-deadline");
     if (ecx & (1u << 25)) append_feature(feats, sizeof(feats), "AES");
     if (ecx & (1u << 28)) append_feature(feats, sizeof(feats), "AVX");
     if (ecx & (1u << 30)) append_feature(feats, sizeof(feats), "RDRAND");
@@ -362,6 +374,156 @@ static int cmd_mem(int argc, char **argv)
         fmt_mib(m, sizeof(m), pages[i] * PAGE_SIZE);
         kprintf("  %-18s %8llu pages  %12s\n", pmm_type_name((uint32_t)i),
                 (unsigned long long)pages[i], m);
+    }
+    return 0;
+}
+
+static int cmd_acpi(int argc, char **argv)
+{
+    (void)argc;
+    (void)argv;
+    const acpi_info_t *a = acpi_get();
+
+    kprintf("\n");
+    con_set_color(ZX_COLOR_ACCENT);
+    kprintf("ACPI tables\n");
+    con_reset_color();
+    if (!a->rsdp_valid) {
+        kprintf("  No valid RSDP - ACPI unavailable.\n");
+        return 1;
+    }
+    kprintf("  RSDP revision %u, %s, %u tables seen, %u invalid\n",
+            (unsigned)a->rsdp_revision, a->xsdt ? "XSDT" : "RSDT",
+            (unsigned)a->tables_seen, (unsigned)a->tables_invalid);
+
+    if (a->fadt_valid) {
+        kprintf("  FADT: SCI IRQ %u, PM1a_CNT %s0x%04x, PM timer 0x%x\n",
+                (unsigned)a->sci_int, a->pm1a_valid ? "" : "(none) ",
+                (unsigned)a->pm1a_cnt_port, (unsigned)a->pm_timer_port);
+        if (a->reset_valid) {
+            kprintf("        reset register %s 0x%llx, value 0x%02x\n",
+                    a->reset_space == 1 ? "I/O" : "memory",
+                    (unsigned long long)a->reset_address, (unsigned)a->reset_value);
+        }
+    } else {
+        kprintf("  FADT: missing or invalid\n");
+    }
+
+    if (a->madt_valid) {
+        kprintf("  MADT: LAPIC 0x%llx%s, %u CPUs, %u IOAPICs, %u overrides\n",
+                (unsigned long long)a->lapic_base,
+                a->lapic_override ? " (overridden)" : "",
+                (unsigned)a->cpu_count, (unsigned)a->ioapic_count,
+                (unsigned)a->iso_count);
+        for (uint32_t i = 0; i < a->cpu_count; i++) {
+            kprintf("     CPU %u: APIC %u %s\n", (unsigned)i, (unsigned)a->cpus[i].apic_id,
+                    a->cpus[i].enabled ? "enabled" : "disabled");
+        }
+        for (uint32_t i = 0; i < a->ioapic_count; i++) {
+            kprintf("     IOAPIC %u: id %u at 0x%x, GSI base %u\n", (unsigned)i,
+                    (unsigned)a->ioapics[i].id, (unsigned)a->ioapics[i].address,
+                    (unsigned)a->ioapics[i].gsi_base);
+        }
+        for (uint32_t i = 0; i < a->iso_count; i++) {
+            kprintf("     Override: ISA IRQ %u -> GSI %u (flags 0x%x)\n",
+                    (unsigned)a->isos[i].source, (unsigned)a->isos[i].gsi,
+                    (unsigned)a->isos[i].flags);
+        }
+    } else {
+        kprintf("  MADT: missing or invalid\n");
+    }
+
+    if (a->hpet_valid) {
+        kprintf("  HPET: base 0x%llx, period %u fs, %u comparators, %u-bit counter\n",
+                (unsigned long long)a->hpet_base, (unsigned)a->hpet_period_fs,
+                (unsigned)a->hpet_comparators, (unsigned)a->hpet_counter_size);
+    } else {
+        kprintf("  HPET: not present\n");
+    }
+    return 0;
+}
+
+static int cmd_irq(int argc, char **argv)
+{
+    (void)argc;
+    (void)argv;
+    const apic_info_t *ai = apic_get();
+    irq_stats_t st;
+    irq_stats(&st);
+    uint64_t khz = timer_tsc_khz();
+
+    kprintf("\n");
+    con_set_color(ZX_COLOR_ACCENT);
+    kprintf("Interrupt architecture\n");
+    con_reset_color();
+    kprintf("  Controller : %s\n", ai->active ? "APIC (xAPIC + IOAPIC)" : "8259 PIC (legacy)");
+    if (ai->available) {
+        kprintf("  LAPIC      : id %u, version 0x%x, base 0x%x, max LVT %u\n",
+                (unsigned)ai->lapic_id, (unsigned)ai->lapic_version,
+                (unsigned)ai->lapic_base, (unsigned)ai->lapic_max_lvt);
+        kprintf("  IOAPICs    : %u, max GSI %u, x2APIC %s\n",
+                (unsigned)ai->ioapic_count, (unsigned)ai->max_gsi,
+                ai->x2apic_supported ? "supported" : "not supported");
+    }
+    kprintf("  Timer      : %s\n",
+            timer_uses_tsc_deadline() ? "TSC-deadline one-shot" :
+            timer_uses_apic() ? "APIC periodic" : "PIT 100 Hz");
+    kprintf("  TSC        : ~%llu.%03llu MHz\n",
+            (unsigned long long)(khz / 1000u), (unsigned long long)(khz % 1000u));
+
+    kprintf("\n  Vector registry\n");
+    for (int v = 32; v < 256; v++) {
+        const irq_entry_t *e = irq_entry((uint8_t)v);
+        if (e->name == NULL) {
+            continue;
+        }
+        kprintf("    0x%02x  %-14s %-4s GSI %-3u count %llu\n", v, e->name,
+                e->controller == IRQ_CTRL_APIC ? "APIC" : "PIC",
+                (unsigned)e->gsi, (unsigned long long)e->count);
+    }
+    kprintf("\n  Totals     : %llu handled, %llu unhandled, %llu spurious APIC, %llu spurious PIC\n",
+            (unsigned long long)st.total, (unsigned long long)st.unhandled,
+            (unsigned long long)st.spurious_apic, (unsigned long long)st.spurious_pic);
+    if (khz != 0 && st.idle_samples != 0) {
+        uint64_t avg = st.idle_sum_cycles / st.idle_samples;
+        kprintf("  Idle wakeups: max %llu us, avg %llu us (%llu samples)\n",
+                (unsigned long long)(st.idle_max_cycles * 1000u / khz),
+                (unsigned long long)(avg * 1000u / khz),
+                (unsigned long long)st.idle_samples);
+    } else {
+        kprintf("  Idle wakeups: no samples yet\n");
+    }
+    if (khz != 0 && st.handler_samples != 0) {
+        uint64_t avg = st.handler_sum_cycles / st.handler_samples;
+        kprintf("  Handler time: max %llu us, avg %llu us (%llu samples)\n",
+                (unsigned long long)(st.handler_max_cycles * 1000u / khz),
+                (unsigned long long)(avg * 1000u / khz),
+                (unsigned long long)st.handler_samples);
+    } else {
+        kprintf("  Handler time: no samples yet\n");
+    }
+    return 0;
+}
+
+static int cmd_cpus(int argc, char **argv)
+{
+    (void)argc;
+    (void)argv;
+    const smp_info_t *s = smp_get();
+
+    kprintf("\n");
+    con_set_color(ZX_COLOR_ACCENT);
+    kprintf("Processor topology (MADT)\n");
+    con_reset_color();
+    kprintf("  %u processors listed, %u enabled, %u online\n",
+            (unsigned)s->cpu_count, (unsigned)s->enabled_count, (unsigned)s->online_count);
+    for (uint32_t i = 0; i < s->cpu_count && i < ZENOX_MAX_CPUS; i++) {
+        const cpu_info_t *c = smp_cpu(i);
+        kprintf("    CPU %u: APIC %-4u %-8s %-6s stack %s\n", (unsigned)i,
+                (unsigned)c->apic_id,
+                c->enabled ? "enabled" : "disabled",
+                c->is_bsp ? "BSP" : c->online ? "online" : "parked",
+                c->stack_top ? "prepared" : "-");
     }
     return 0;
 }
@@ -610,7 +772,7 @@ static void test_idt(void)
     __asm__ volatile("sidt %0" : "=m"(idtr));
     const uint8_t *idt = (const uint8_t *)(uintptr_t)idtr.base;
     int present = 0;
-    for (int i = 0; i < 48; i++) {
+    for (int i = 0; i < 256; i++) {
         const uint8_t *e = idt + i * 16;
         uint16_t sel = 0;
         memcpy(&sel, e + 2, 2);
@@ -620,21 +782,112 @@ static void test_idt(void)
         }
     }
     char detail[64];
-    ksnprintf(detail, sizeof(detail), "%d/48 gates present, limit 0x%x", present, (unsigned)idtr.limit);
-    bool ok = idtr.limit == 256u * 16u - 1u && present == 48;
-    test_report(ok, "IDT (vectors 0..47)", detail);
+    ksnprintf(detail, sizeof(detail), "%d/256 gates present, limit 0x%x", present, (unsigned)idtr.limit);
+    bool ok = idtr.limit == 256u * 16u - 1u && present == 256;
+    test_report(ok, "IDT (vectors 0..255)", detail);
 }
 
 static void test_timer(void)
 {
     uint64_t t0 = timer_ticks();
     timer_wait_ticks(5);
-    uint64_t t1 = timer_ticks();
-    uint64_t dt = t1 - t0;
-    char detail[96];
-    ksnprintf(detail, sizeof(detail), "%llu PIT ticks in a 50 ms window (%u Hz)",
-              (unsigned long long)dt, (unsigned)TIMER_HZ);
-    test_report(dt >= 5 && dt <= 10, "PIT timer + IRQ0", detail);
+    uint64_t dt = timer_ticks() - t0;
+
+    /* Accuracy over 200 ms measured independently with the TSC. */
+    uint64_t khz = timer_tsc_khz();
+    uint64_t c0 = rdtsc();
+    uint64_t s0 = timer_ticks();
+    uint64_t window = khz * 200u;
+    while ((rdtsc() - c0) < window) {
+    }
+    uint64_t measured = timer_ticks() - s0;
+
+    const char *source = timer_uses_tsc_deadline() ? "TSC-deadline" :
+                         timer_uses_apic() ? "APIC" : "PIT";
+    char detail[128];
+    ksnprintf(detail, sizeof(detail), "%s, %llu ticks in 200 ms (expect 20), 5-tick wait %llu",
+              source, (unsigned long long)measured, (unsigned long long)dt);
+    test_report(dt >= 5 && dt <= 10 && measured >= 18 && measured <= 22, "system timer + accuracy", detail);
+}
+
+static void test_dummy_handler(void)
+{
+}
+
+static void test_acpi(void)
+{
+    const acpi_info_t *a = acpi_get();
+    bool ok = a->rsdp_valid && a->madt_valid && a->fadt_valid && a->cpu_count >= 1;
+    uint8_t good[8] = { 0 };
+    uint8_t bad[8] = { 1 };
+    if (!acpi_checksum_ok(good, sizeof(good))) ok = false;
+    if (acpi_checksum_ok(bad, sizeof(bad))) ok = false;
+
+    char detail[128];
+    ksnprintf(detail, sizeof(detail), "RSDP r%u, %u tables (%u invalid), %u CPUs, %u IOAPIC, HPET %s",
+              (unsigned)a->rsdp_revision, (unsigned)a->tables_seen,
+              (unsigned)a->tables_invalid, (unsigned)a->cpu_count,
+              (unsigned)a->ioapic_count, a->hpet_valid ? "yes" : "no");
+    test_report(ok, "ACPI discovery + validation", detail);
+}
+
+static void test_apic(void)
+{
+    const apic_info_t *ai = apic_get();
+    const cpu_info_t *bsp = smp_bsp();
+    bool ok = ai->available && ai->active;
+    if (bsp == NULL || ai->lapic_id != (bsp->apic_id & 0xFFu)) {
+        ok = false;
+    }
+
+    /* Vector registry: allocate, reject a duplicate, detach. */
+    int v = irq_attach_vector(0x60, "selftest", test_dummy_handler, IRQ_CTRL_APIC);
+    if (v != 0x60) ok = false;
+    if (irq_attach_vector(0x60, "duplicate", test_dummy_handler, IRQ_CTRL_APIC) != -1) ok = false;
+    irq_detach(0x60);
+    if (irq_entry(0x60)->name != NULL) ok = false;
+
+    /* Spurious APIC vector path (no EOI must be sent). */
+    irq_stats_t before, after;
+    irq_stats(&before);
+    __asm__ volatile("int $0xFF");
+    irq_stats(&after);
+    if (after.spurious_apic != before.spurious_apic + 1) ok = false;
+
+    /* Legacy PIC fallback registration path. */
+    int legacy = irq_attach_isa_legacy(5, "legacy-selftest", test_dummy_handler);
+    if (legacy != IRQ_VECTOR_LEGACY_BASE + 5) ok = false;
+    if (irq_entry((uint8_t)legacy)->controller != IRQ_CTRL_PIC) ok = false;
+    if (irq_attach_isa_legacy(5, "legacy-dup", test_dummy_handler) != -1) ok = false;
+    irq_detach(legacy);
+    if (irq_entry((uint8_t)legacy)->name != NULL) ok = false;
+
+    char detail[128];
+    ksnprintf(detail, sizeof(detail), "LAPIC id %u v0x%x, %u IOAPIC(s), x2APIC %s, TSC-deadline %s, PIC fallback ok",
+              (unsigned)ai->lapic_id, (unsigned)ai->lapic_version,
+              (unsigned)ai->ioapic_count, ai->x2apic_supported ? "yes" : "no",
+              ai->tsc_deadline ? "yes" : "no");
+    test_report(ok, "APIC + vector registry", detail);
+}
+
+static void test_smp(void)
+{
+    const smp_info_t *s = smp_get();
+    const cpu_info_t *bsp = smp_bsp();
+    bool ok = s->cpu_count >= 1 && s->enabled_count >= 1 && s->online_count == 1 &&
+              bsp != NULL && bsp->is_bsp;
+    uint32_t prepared = 0;
+    for (uint32_t i = 0; i < s->cpu_count && i < ZENOX_MAX_CPUS; i++) {
+        const cpu_info_t *c = smp_cpu(i);
+        if (c->enabled && !c->is_bsp && c->stack_top != 0) {
+            prepared++;
+        }
+    }
+    char detail[128];
+    ksnprintf(detail, sizeof(detail), "%u CPUs (%u enabled), BSP APIC %u, %u secondary stack(s) prepared",
+              (unsigned)s->cpu_count, (unsigned)s->enabled_count,
+              bsp ? (unsigned)bsp->apic_id : 0u, (unsigned)prepared);
+    test_report(ok, "SMP topology discovery", detail);
 }
 
 static void test_rtc(void)
@@ -815,6 +1068,9 @@ static int cmd_selftest(int argc, char **argv)
     test_io();
     test_paging();
     test_protection();
+    test_acpi();
+    test_apic();
+    test_smp();
 
     int cpp_failures = cpp_selftest();
     char cpp_detail[64];
@@ -1207,6 +1463,7 @@ void shell_run(void)
                     last_sec = sec;
                     refresh_status();
                 }
+                irq_note_idle();
                 cpu_hlt();
                 continue;
             }

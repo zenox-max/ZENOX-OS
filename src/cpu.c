@@ -2,10 +2,9 @@
 #include "io.h"
 #include "console.h"
 #include "string.h"
-#include "timer.h"
-#include "keyboard.h"
-#include "serial.h"
 #include "fault.h"
+#include "irq.h"
+#include "serial.h"
 #include "memory.h"
 
 #define PIC1_CMD  0x20
@@ -36,7 +35,7 @@ static gdt_entry_t g_gdt[5] __attribute__((aligned(16)));
 static idt_entry_t g_idt[256] __attribute__((aligned(16)));
 
 extern void *isr_stub_table[32];
-extern void *irq_stub_table[16];
+extern void *irq_vector_table[224];
 
 static void gdt_set(int index, uint8_t access, uint8_t granularity)
 {
@@ -78,8 +77,8 @@ static void idt_init(void)
     for (int i = 0; i < 32; i++) {
         idt_set_gate(i, isr_stub_table[i]);
     }
-    for (int i = 0; i < 16; i++) {
-        idt_set_gate(32 + i, irq_stub_table[i]);
+    for (int i = 0; i < 224; i++) {
+        idt_set_gate(32 + i, irq_vector_table[i]);
     }
     idtr_t idtr = { (uint16_t)(sizeof(g_idt) - 1), (uint64_t)(uintptr_t)g_idt };
     idt_load(&idtr);
@@ -148,16 +147,7 @@ void isr_dispatch(interrupt_frame_t *frame)
         exception_handler(frame);
         return; /* not reached */
     }
-    if (frame->vector >= 32 && frame->vector < 48) {
-        uint8_t irq = (uint8_t)(frame->vector - 32);
-        switch (irq) {
-        case 0: timer_on_irq();    break;
-        case 1: keyboard_on_irq(); break;
-        case 4: serial_on_irq();   break;
-        default: break;
-        }
-        pic_send_eoi(irq);
-    }
+    irq_dispatch_vector((uint8_t)frame->vector);
 }
 
 static const char *const g_exception_names[32] = {

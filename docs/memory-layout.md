@@ -37,13 +37,16 @@ high canonical
   non-executable. This includes memory above 4 GiB when the machine has it.
 - The framebuffer is mapped read/write, non-executable. Its cache attributes
   come from the firmware's MTRR setup; no PAT override is applied.
+- The LAPIC page (MADT base, normally `0xFEE00000`) and each I/O APIC page are
+  mapped read/write, non-executable by `apic_init()` after paging is active.
+  The HPET is discovered but not mapped (it is not used yet).
 - The kernel image is re-protected page by page from the PE section table:
   executable sections are RX, writable sections RW/NX, everything else R/NX.
   W^X is enforced: a page that is both writable and executable in the PE
   metadata is forced read-only executable.
 - The 4 KiB page below the kernel stack is unmapped as a guard page.
-- Nothing else is mapped: no user space, no MMIO beyond the framebuffer, no
-  arbitrary virtual mappings.
+- Nothing else is mapped: no user space, no arbitrary MMIO, no device memory
+  beyond the framebuffer, LAPIC and I/O APIC pages.
 
 Page-table pages themselves live in ordinary RAM and are identity-mapped.
 

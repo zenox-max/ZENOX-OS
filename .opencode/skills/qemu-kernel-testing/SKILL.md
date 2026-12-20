@@ -68,6 +68,8 @@ Every change must be verifiable in it before hardware is involved.
 
 - Boot to shell, run a command, inject a key, take a screenshot, power off.
 - 256 MiB, 2 GiB and 5 GiB RAM runs (the last exercises memory above 4 GiB).
+- `tools/test_boot.py` options: `--iso`, `--memory MiB`, `--smp N`, `--cpu MODEL`,
+  `--machine NAME`, `--qemu-arg=...` for environment-specific runs.
 - Multiple display modes and pixel formats.
 - Network on/off; devices added one at a time.
 - Deliberate panic test: exception output is correct.

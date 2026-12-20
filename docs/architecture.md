@@ -49,6 +49,10 @@ kernel                src/kernel.c      zenox_entry(), init order
 | Memory | `memory.c/.h` | Physical pages, kernel heap, statistics |
 | Paging | `paging.c/.h` | 4-level page tables, mapping, protection, W^X |
 | Faults | `fault.c/.h`, `arch/fault.asm` | Recoverable fault probes used by tests |
+| ACPI | `acpi.c/.h` | RSDP/XSDT validation, FADT/MADT/HPET parsing |
+| APIC | `apic.c/.h` | LAPIC/IOAPIC setup, redirection entries, timer primitives |
+| IRQ | `irq.c/.h` | Vector registry, EOI policy, spurious handling, latency |
+| SMP | `smp.c/.h` | Processor discovery, per-CPU data, prepared AP stacks |
 | CPU | `cpu.c/.h`, `arch/isr.asm`, `arch/cpu.asm`, `arch/entry.asm` | Descriptor tables, stack, PIC, ISR dispatch, panic |
 | Timer | `timer.c/.h` | PIT 100 Hz tick, TSC calibration |
 | Keyboard | `keyboard.c/.h` | PS/2 scan code set 1 to ASCII, IRQ1 ring |
@@ -73,8 +77,18 @@ kernel                src/kernel.c      zenox_entry(), init order
 
 ## Interrupt model
 
-- 8259 PIC, remapped: vectors 0-31 CPU exceptions, 32-47 IRQ0-15.
-- Timer IRQ0 (PIT 100 Hz), keyboard IRQ1, serial IRQ4 are unmasked.
+- Local APIC + I/O APIC are the primary controller (xAPIC MMIO mode), with the
+  8259 PIC as a documented fallback when the CPU or firmware cannot provide a
+  usable APIC. When the APIC is active the PIC is fully masked.
+- Vectors: 0-31 CPU exceptions, 32-47 legacy PIC IRQs (fallback only), 0x40-0xFD
+  dynamically allocated APIC vectors, 0x50 LAPIC timer, 0xFE LAPIC error,
+  0xFF spurious. The IDT has 256 gates.
+- A vector registry (`src/irq.c`) enforces one owner per vector and carries the
+  controller, GSI and delivery counters. EOI policy lives in the dispatcher
+  (LAPIC EOI or 8259 EOI).
+- The LAPIC timer (periodic, or TSC-deadline one-shot when the CPU supports it)
+  drives the 100 Hz tick; the PIT remains the fallback and the calibration
+  reference.
 - Interrupt gates clear IF on entry; `iretq` restores the interrupted flags.
 - Handlers do minimal work: acknowledge, move bytes into ring buffers, return.
 - Long work (echo, command execution, rendering) runs in the shell context.
@@ -84,14 +98,17 @@ kernel                src/kernel.c      zenox_entry(), init order
   broken console cannot recurse.
 - Explicit fault probes (`fault_probe_read/write/exec`) can recover from #PF
   and #GP; every other fault is fatal. The probes power the protection tests.
+- Secondary processors are discovered but parked; only the BSP executes
+  kernel code.
+
+Details: `docs/interrupts.md`, `docs/acpi.md`, `docs/smp.md`.
 
 ## I/O model
 
 - Port I/O for the PIC, PIT, PS/2, UART and CMOS.
-- MMIO for the GOP framebuffer (write-only pixel access, `volatile` not used
-  because the framebuffer is normal memory-mapped I/O and writes are ordered
-  by the compiler through pointer aliasing rules; caching attributes come from
-  firmware).
+- MMIO for the GOP framebuffer and the LAPIC/I-O APIC pages (mapped read/write,
+  non-executable, after paging is enabled). Cache attributes come from the
+  firmware MTRR/PAT configuration.
 - Polled transmit for serial output, interrupt-driven receive with a polled
   fallback drain.
 - No DMA, no PCI enumeration, no storage or network yet.
@@ -128,6 +145,7 @@ kernel                src/kernel.c      zenox_entry(), init order
 ## Deliberately not here yet
 
 Per-process address spaces, user mode and syscalls, scheduler and processes,
-storage and filesystems, networking, USB, SMP/APIC, ACPI AML parsing, GPU
-acceleration, desktop, compatibility runtimes, AI services. These are tracked
-in `PROJECT_STATUS.md` and must not be presented as implemented.
+storage and filesystems, networking, USB, SMP execution (secondary processors
+are parked), ACPI AML parsing, GPU acceleration, desktop, compatibility
+runtimes, AI services. These are tracked in `PROJECT_STATUS.md` and must not be
+presented as implemented.

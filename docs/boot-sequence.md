@@ -69,15 +69,17 @@ pointer is ever stored in `boot_info_t`.
 | 4 | `console_init()` | needed before any `kprintf` |
 | 5 | `pmm_init(&memmap)` | needed before any allocation |
 | 6 | boot banner | identity, image address, firmware |
-| 7 | `cpu_init()` | GDT/IDT/PIC before interrupts |
-| 8 | `power_init(rsdp)` | cache the ACPI PM1a control port before firmware tables become unreachable |
+| 7 | `cpu_init()` | GDT/IDT (256 gates)/PIC remap before interrupts |
+| 8 | `acpi_init(rsdp)` | validate ACPI tables while firmware memory is reachable |
 | 9 | `paging_init(&g_boot)` | build the address space, W^X, guard page, load CR3 |
-| 10 | `timer_init()` | PIT channel 0 |
-| 11 | `keyboard_init()` | PS/2 controller drain |
-| 12 | `serial_enable_irq()` | UART receive interrupt |
-| 13 | unmask IRQ0/1/4, `sti` | only now may interrupts arrive |
-| 14 | `timer_calibrate_tsc()` | 200 ms window against the PIT |
-| 15 | `shell_run()` | never returns |
+| 10 | `apic_init(acpi)` | LAPIC/IOAPIC bring-up; masks the 8259 on success |
+| 11 | `smp_init(acpi)` | enumerate processors, prepare per-CPU data and AP stacks |
+| 12 | `irq_init()` | vector registry |
+| 13 | `timer_init()` | calibrate, start APIC timer (TSC-deadline if supported) or PIT |
+| 14 | `keyboard_init()`, `serial_enable_irq()` | driver setup |
+| 15 | `irq_attach_isa(1/4)`, unmask | route keyboard and COM1 |
+| 16 | `sti` | interrupts may now arrive |
+| 17 | `shell_run()` | never returns |
 
 The boot log is mirrored to COM1 and to the framebuffer.
 

@@ -1,4 +1,4 @@
-; ZENOX OS - exception and IRQ stubs (NASM)
+; ZENOX OS - exception and interrupt stubs (NASM)
 bits 64
 default rel
 
@@ -18,14 +18,6 @@ isr_stub_%1:
 global isr_stub_%1
 isr_stub_%1:
     push qword %1
-    jmp isr_common
-%endmacro
-
-%macro IRQ_STUB 2
-global irq_stub_%1
-irq_stub_%1:
-    push qword 0
-    push qword %2
     jmp isr_common
 %endmacro
 
@@ -63,23 +55,22 @@ ISR_ERR   29
 ISR_ERR   30
 ISR_NOERR 31
 
-; ---- 8259 PIC IRQs 0..15 mapped to vectors 32..47 ----
-IRQ_STUB 0, 32
-IRQ_STUB 1, 33
-IRQ_STUB 2, 34
-IRQ_STUB 3, 35
-IRQ_STUB 4, 36
-IRQ_STUB 5, 37
-IRQ_STUB 6, 38
-IRQ_STUB 7, 39
-IRQ_STUB 8, 40
-IRQ_STUB 9, 41
-IRQ_STUB 10, 42
-IRQ_STUB 11, 43
-IRQ_STUB 12, 44
-IRQ_STUB 13, 45
-IRQ_STUB 14, 46
-IRQ_STUB 15, 47
+; ---- generic vectors 32..255 -------------------------------------------------
+; Used by legacy PIC IRQs (32..47), the APIC-assigned vectors and reserved
+; vectors. The C dispatcher owns routing and EOI policy.
+%macro IRQ_VECTOR 1
+global irq_vec_%1
+irq_vec_%1:
+    push qword 0
+    push qword %1
+    jmp isr_common
+%endmacro
+
+%assign i 32
+%rep 224
+IRQ_VECTOR i
+%assign i i+1
+%endrep
 
 ; Common trampoline: save every general purpose register, call the C
 ; dispatcher with a pointer to the frame (Windows x64 ABI), then restore.
@@ -133,10 +124,14 @@ isr_stub_table:
 %assign i i+1
 %endrep
 
-global irq_stub_table
-irq_stub_table:
-%assign i 0
-%rep 16
-    dq irq_stub_%+i
+%macro IRQ_TABLE_ENTRY 1
+    dq irq_vec_%1
+%endmacro
+
+global irq_vector_table
+irq_vector_table:
+%assign i 32
+%rep 224
+IRQ_TABLE_ENTRY i
 %assign i i+1
 %endrep

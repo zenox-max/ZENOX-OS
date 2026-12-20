@@ -1,0 +1,35 @@
+{
+  "id": "memory-management",
+  "name": "ZenoxOS Memory Management",
+  "version": "1.0.0",
+  "description": "Physical and virtual memory engineering for ZenoxOS: PMM bitmap allocator, kernel heap, buddy and slab allocators, 4-level paging, address-space layout, page faults, protection and the 2 GB hardware target.",
+  "project": "ZenoxOS",
+  "category": "operating-system-development",
+  "architecture": "x86_64",
+  "boot_protocol": "UEFI",
+  "languages": ["C", "Assembly"],
+  "responsibilities": [
+    "Physical memory management",
+    "Kernel heap and allocators",
+    "Page tables and address spaces",
+    "Page fault handling",
+    "Memory protection (W^X, NX, user/kernel separation)",
+    "Memory accounting and statistics"
+  ],
+  "integrations": [
+    "kernel-development",
+    "os-architecture",
+    "process-scheduling",
+    "low-resource-optimization",
+    "os-security-engineering"
+  ],
+  "testing": {
+    "environment": "QEMU",
+    "required": true
+  },
+  "safety": {
+    "protect_existing_code": true,
+    "require_verification": true,
+    "avoid_unverified_implementations": true
+  }
+}

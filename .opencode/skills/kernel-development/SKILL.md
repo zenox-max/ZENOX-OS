@@ -42,14 +42,15 @@ UEFI firmware
        console_init()
        pmm_init(&memmap)
        banner + [  ok  ] lines
-       cpu_init()           GDT, IDT, PIC remap (all IRQs masked)
-       power_init()         resolve the ACPI PM1a control port before paging
+       cpu_init()           GDT, IDT (256 gates), PIC remap (all IRQs masked)
+       acpi_init()          RSDP/XSDT validation, FADT/MADT/HPET
        paging_init()        address space, W^X image, guard page, load CR3
-       timer_init()         PIT ch0 @ 100 Hz
-       keyboard_init()      PS/2 IRQ1
-       serial_enable_irq()  COM1 IRQ4
-       pic_unmask(0, 1, 4); cpu_sti()
-       timer_calibrate_tsc()
+       apic_init()          LAPIC/IOAPIC bring-up (8259 masked on success)
+       smp_init()           MADT processors, per-CPU data, parked APs
+       irq_init()           vector registry
+       timer_init()         APIC timer (TSC-deadline if supported) or PIT
+       keyboard/serial      drivers, then irq_attach_isa + unmask
+       cpu_sti()
        shell_run()
 ```
 
@@ -71,6 +72,10 @@ Initialization contract:
 | `src/memory.c/.h` | Physical page bitmap allocator + slab/page kernel heap (`kmalloc`/`kfree`) |
 | `src/paging.c/.h` | 4-level page tables, identity map, W^X protection, guard page |
 | `src/fault.c/.h` | Recoverable #PF/#GP probes used by the protection tests |
+| `src/acpi.c/.h` | RSDP/XSDT validation, FADT/MADT/HPET parsing |
+| `src/apic.c/.h` | LAPIC/IOAPIC setup, redirection entries, timer primitives |
+| `src/irq.c/.h` | Vector registry, EOI policy, spurious handling, latency |
+| `src/smp.c/.h` | Processor discovery, per-CPU data, prepared AP stacks |
 | `src/arch/fault.asm` | Probe context save/restore, guarded read/write/exec |
 | `src/console.c/.h` | framebuffer terminal + COM1 mirror, `kprintf`/`ksnprintf`, status bar |
 | `src/gfx.c/.h` | framebuffer pixel primitives, RGB/BGR/bitmask conversion |

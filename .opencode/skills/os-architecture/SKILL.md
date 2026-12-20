@@ -36,8 +36,11 @@ kernel core  src/kernel.c
 2. **UEFI is abandoned, not reused.** After `ExitBootServices` no Runtime Services are
    called. ACPI RSDP is only stored; AML is not parsed. `power.c` uses fixed ACPI ports
    (see `src/power.c`) rather than ACPI tables.
-3. **All interrupts are 8259 PIC.** No APIC/IOAPIC, no MSI. Vectors 0-31 = CPU exceptions,
-   32-47 = IRQ0-15 (remapped to 0x20/0x28). Timer is PIT channel 0 at 100 Hz.
+3. **Interrupts: APIC primary, PIC fallback (since M3).** LAPIC + I/O APIC route device
+   IRQs through a vector registry; the 8259 is masked when the APIC is active. Vectors 0-31
+   exceptions, 32-47 legacy PIC, 0x40+ dynamic APIC, 0x50 LAPIC timer, 0xFE error,
+   0xFF spurious. The timer is the LAPIC timer (TSC-deadline when supported) with a PIT
+   fallback.
 4. **Interrupts are doorbells + ring buffers.** IRQ handlers (`timer_on_irq`,
    `keyboard_on_irq`, `serial_on_irq`) do minimal work; shell reads via buffers.
    Long work must not run in interrupt context (no reentrancy protection).

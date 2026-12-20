@@ -8,7 +8,10 @@
 #include "memory.h"
 #include "cpu.h"
 #include "paging.h"
-#include "power.h"
+#include "acpi.h"
+#include "apic.h"
+#include "irq.h"
+#include "smp.h"
 #include "timer.h"
 #include "keyboard.h"
 #include "shell.h"
@@ -83,7 +86,19 @@ void kernel_main(const boot_info_t *info)
 
     /* ---- CPU tables and interrupt controller ---- */
     cpu_init();
-    power_init(g_boot.acpi_rsdp);
+
+    /* ACPI discovery runs before paging so firmware tables stay reachable. */
+    if (acpi_init(g_boot.acpi_rsdp)) {
+        const acpi_info_t *ai = acpi_get();
+        ksnprintf(line, sizeof(line),
+                  "ACPI: RSDP r%u, %u tables (%u invalid), %u CPUs, %u IOAPIC, HPET %s",
+                  (unsigned)ai->rsdp_revision, (unsigned)ai->tables_seen,
+                  (unsigned)ai->tables_invalid, (unsigned)ai->cpu_count,
+                  (unsigned)ai->ioapic_count, ai->hpet_valid ? "yes" : "no");
+    } else {
+        ksnprintf(line, sizeof(line), "ACPI: no usable RSDP - legacy platform fallback");
+    }
+    boot_ok(line);
 
     /* ---- paging and protection ----
      * ACPI data is resolved above while firmware memory is still reachable;
@@ -104,20 +119,42 @@ void kernel_main(const boot_info_t *info)
     boot_ok(line);
     boot_ok("W^X kernel image (RX text, RO data, RW NX bss), stack guard page armed");
 
+    if (apic_init(acpi_get())) {
+        boot_ok("APIC: xAPIC + IOAPIC online, 8259 PIC masked");
+    } else {
+        boot_ok("APIC unavailable - legacy 8259 PIC configuration");
+    }
+    smp_init(acpi_get());
+    {
+        const smp_info_t *si = smp_get();
+        ksnprintf(line, sizeof(line),
+                  "SMP: %u CPUs in MADT (%u enabled), %u online (BSP), secondaries parked",
+                  (unsigned)si->cpu_count, (unsigned)si->enabled_count,
+                  (unsigned)si->online_count);
+        boot_ok(line);
+    }
+    irq_init();
+    if (apic_active()) {
+        irq_attach_vector(IRQ_VECTOR_APIC_ERROR, "apic-error", apic_error_handler, IRQ_CTRL_APIC);
+    }
+
     timer_init();
     keyboard_init();
     serial_enable_irq();
-    boot_ok("GDT loaded, IDT installed (48 gates), 8259 PIC remapped");
-    boot_ok("PIT channel 0 at 100 Hz, PS/2 keyboard (IRQ1), COM1 (IRQ4)");
+    irq_attach_isa(1, "ps2-keyboard", keyboard_on_irq);
+    irq_attach_isa(4, "com1", serial_on_irq);
+    irq_unmask_isa(1);
+    irq_unmask_isa(4);
 
-    pic_unmask(0);
-    pic_unmask(1);
-    pic_unmask(4);
+    boot_ok("GDT loaded, IDT installed (256 gates), 8259 PIC remapped");
+    boot_ok("PS/2 keyboard (IRQ1), COM1 (IRQ4) routed through the interrupt registry");
+
     cpu_sti();
 
-    timer_calibrate_tsc();
     uint64_t khz = timer_tsc_khz();
-    ksnprintf(line, sizeof(line), "TSC calibrated against the PIT: ~%llu.%03llu MHz",
+    ksnprintf(line, sizeof(line), "timer: %s, TSC ~%llu.%03llu MHz",
+              timer_uses_tsc_deadline() ? "TSC-deadline one-shot" :
+              timer_uses_apic() ? "APIC periodic" : "PIT 100 Hz",
               (unsigned long long)(khz / 1000u), (unsigned long long)(khz % 1000u));
     boot_ok(line);
 

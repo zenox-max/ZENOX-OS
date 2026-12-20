@@ -15,12 +15,15 @@ and is not in this repository yet.
 Verified on this machine (QEMU + OVMF, q35):
 
 - Boots from a FAT ESP directory **and** from a generated UEFI ISO.
-- Boot integration test: **17/17 checks passed**, at 256 MiB, 2048 MiB and 5120 MiB.
-- Kernel self-tests: **12/12 passed** (including paging, protection, fault
-  recovery, the slab heap and the C++ freestanding runtime).
+- Boot integration test: **20/20 checks passed** at 256 MiB, 2048 MiB and
+  5120 MiB, with SMP topology and `-cpu max` variants.
+- Kernel self-tests: **15/15 passed** (including ACPI, APIC/vector registry,
+  SMP discovery, paging, protection, the slab heap and the C++ runtime).
 - 4-level paging with W^X kernel protection, NX, and a guarded kernel stack.
-- Interactive shell with line editing, history, tab completion and 13 commands:
-  `help about clear cpu date echo logo mem memmap poweroff reboot selftest uptime`.
+- ACPI table discovery (FADT/MADT/HPET), LAPIC + IOAPIC interrupt routing with
+  a documented 8259 PIC fallback, and an APIC timer tick.
+- Interactive shell with line editing, history, tab completion and 16 commands:
+  `help about clear cpu date echo logo mem memmap acpi irq cpus poweroff reboot selftest uptime`.
 - Not yet present: user mode, scheduler, storage, networking, desktop.
 
 See [PROJECT_STATUS.md](PROJECT_STATUS.md) for the detailed, evidence-based
@@ -95,6 +98,9 @@ build.ps1, run.ps1   build and run entry points
 - [docs/architecture.md](docs/architecture.md) - system architecture and invariants.
 - [docs/boot-sequence.md](docs/boot-sequence.md) - firmware to shell, step by step.
 - [docs/memory-layout.md](docs/memory-layout.md) - memory model and measured usage.
+- [docs/acpi.md](docs/acpi.md) - ACPI discovery, validation and parsed tables.
+- [docs/interrupts.md](docs/interrupts.md) - vectors, APIC/IOAPIC, EOI and fallback.
+- [docs/smp.md](docs/smp.md) - processor discovery and parked-AP policy.
 - [docs/cpp-freestanding-plan.md](docs/cpp-freestanding-plan.md) - decisions for the C++ foundation.
 - [docs/skills-library.md](docs/skills-library.md) - the project's OpenCode skills.
 - [PROJECT_STATUS.md](PROJECT_STATUS.md) - verified status, known bugs and next steps.

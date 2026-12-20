@@ -1,0 +1,35 @@
+{
+  "id": "x86-64-assembly",
+  "name": "ZenoxOS x86-64 Assembly",
+  "version": "1.0.0",
+  "description": "x86-64 assembly engineering for ZenoxOS using NASM and the Microsoft x64 ABI: ISR and IRQ stubs, GDT/IDT/TSS, context switching, MSRs, port I/O, CPU feature detection and inline assembly.",
+  "project": "ZenoxOS",
+  "category": "operating-system-development",
+  "architecture": "x86_64",
+  "boot_protocol": "UEFI",
+  "languages": ["Assembly", "C"],
+  "responsibilities": [
+    "Interrupt and exception entry stubs",
+    "GDT, IDT and TSS loading",
+    "Context switching",
+    "MSR and control-register access",
+    "Port I/O helpers",
+    "CPU feature detection",
+    "Inline assembly wrappers"
+  ],
+  "integrations": [
+    "kernel-development",
+    "interrupt-management",
+    "memory-management",
+    "process-scheduling"
+  ],
+  "testing": {
+    "environment": "QEMU",
+    "required": true
+  },
+  "safety": {
+    "protect_existing_code": true,
+    "require_verification": true,
+    "avoid_unverified_implementations": true
+  }
+}

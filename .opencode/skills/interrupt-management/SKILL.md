@@ -11,6 +11,18 @@ interrupts. The current kernel uses the 8259 PIC with vectors 32-47 and has no
 scheduler, so interrupt context is still the same stack and address space as
 the shell.
 
+## Current implementation (kernel 0.1.0, M3 verified)
+
+- ACPI (`src/acpi.c`): validated RSDP/XSDT/RSDT plus FADT, MADT and HPET
+  parsing. No AML interpreter.
+- Interrupts: LAPIC + I/O APIC are primary; the 8259 PIC is a documented
+  fallback. Vector registry in `src/irq.c` (one owner per vector, EOI policy,
+  spurious handling, wake latency). 256 IDT gates.
+- Timer: APIC periodic tick, TSC-deadline when the CPU exposes it, PIT
+  fallback; TSC/APIC calibration against a polled PIT window.
+- SMP: MADT processor discovery, per-CPU data, prepared AP stacks, APs parked.
+- Docs: `docs/acpi.md`, `docs/interrupts.md`, `docs/smp.md`.
+
 ## Engineering responsibilities
 
 - Own the IDT vector registry and the exception/IRQ stub tables.

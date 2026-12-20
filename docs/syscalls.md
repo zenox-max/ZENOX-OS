@@ -80,6 +80,12 @@ user write, kernel pointer, unmapped page, window-crossing range, bad fd, and
 a full SYSCALL path writing from the user buffer. `SYS_EXIT` from a worker
 thread records its status. All boot configurations pass.
 
+`syscall fuzzing` (M4 Stage 6) adds unknown/boundary numbers, bad descriptors,
+zero/oversized lengths, kernel pointers, unmapped pages, overflowed ranges,
+invalid info fields and repeated exit attempts, both from the kernel and from
+ring 3; nothing was allocated and no other process was affected. See
+`docs/stage6-verification.md`.
+
 ## Ring 3 callers (Stage 5)
 
 User processes execute the embedded static ELF and reach the kernel with

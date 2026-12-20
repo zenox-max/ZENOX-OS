@@ -117,7 +117,9 @@ kernel                src/kernel.c      zenox_entry(), init order
 - Secondary processors are discovered but parked; only the BSP executes
   kernel code.
 
-Details: `docs/interrupts.md`, `docs/acpi.md`, `docs/smp.md`.
+Details and the M4 release audit: `docs/interrupts.md`, `docs/acpi.md`,
+`docs/smp.md`, `docs/scheduler.md`, `docs/processes.md`, `docs/user-mode.md`,
+`docs/stage6-verification.md`.
 
 ## I/O model
 

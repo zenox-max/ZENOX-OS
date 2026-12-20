@@ -30,6 +30,7 @@ typedef struct process {
     uint64_t canary_va;     /* per-process private page                       */
     uint64_t mode;          /* user program mode argument                     */
     uint64_t probe;         /* user program probe argument                    */
+    uint64_t aux;           /* user program third argument                    */
     int64_t  exit_status;
     uint32_t exit_valid;
 } process_t;

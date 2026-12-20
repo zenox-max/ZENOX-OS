@@ -17,9 +17,10 @@ Verified on this machine (QEMU + OVMF, q35):
 - Boots from a FAT ESP directory **and** from a generated UEFI ISO.
 - Boot integration test: **21/21 checks passed** at 256 MiB, 2048 MiB and
   5120 MiB, with SMP topology and `-cpu max` variants.
-- Kernel self-tests: **25/25 passed** (including ring-3 user processes, the
-  ELF64 loader, syscalls, process isolation, threads, preemption, ACPI, APIC,
-  paging and protection).
+- Kernel self-tests: **30/30 passed** (including ring-3 user processes,
+  simultaneous process execution, syscall fuzzing, stress and soak tests, the
+  ELF64 loader, process isolation, threads, preemption, ACPI, APIC, paging and
+  protection).
 - 4-level paging with W^X kernel protection, NX, and guarded kernel stacks.
 - ACPI table discovery (FADT/MADT/HPET), LAPIC + IOAPIC interrupt routing with
   a documented 8259 PIC fallback, an APIC timer tick, preemptive kernel
@@ -108,6 +109,7 @@ build.ps1, run.ps1   build and run entry points
 - [docs/cpu-privileges.md](docs/cpu-privileges.md) - GDT/TSS/IST and SYSCALL/SYSRET mechanics.
 - [docs/syscalls.md](docs/syscalls.md) - syscall ABI, dispatcher and user-pointer validation.
 - [docs/user-mode.md](docs/user-mode.md) - ELF loading, ring-3 transition and process lifecycle.
+- [docs/stage6-verification.md](docs/stage6-verification.md) - M4 verification, stress/soak evidence and release audit.
 - [docs/smp.md](docs/smp.md) - processor discovery and parked-AP policy.
 - [docs/cpp-freestanding-plan.md](docs/cpp-freestanding-plan.md) - decisions for the C++ foundation.
 - [docs/skills-library.md](docs/skills-library.md) - the project's OpenCode skills.

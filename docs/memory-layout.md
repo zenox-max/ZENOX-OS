@@ -139,7 +139,16 @@ Notes:
 
 The base system uses a small fraction of 2 GiB (about 4 MiB of firmware tables
 plus the kernel image and a few heap pages). 2 GiB remains the supported
-minimum, verified by the full boot test. Compatibility runtimes, a browser or
+minimum, verified by the full boot test.
+
+## M4 memory-baseline evidence
+
+At 256 MiB the prompt baseline is 62,749 free pages on the default CPU
+(63,773 with `-cpu max`, whose firmware reserves less). After 30 process
+lifecycles the count was identical at the midpoint and the end
+(`63770 -> 63770 -> 63770` in the `-cpu max` audit run), and after a 2-second
+mixed soak it returned exactly to baseline. No progressive loss was observed;
+see `docs/stage6-verification.md`. Compatibility runtimes, a browser or
 an Android runtime will dominate future usage and must stay optional and
 budgeted.
 

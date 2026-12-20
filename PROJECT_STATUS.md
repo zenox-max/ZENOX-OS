@@ -17,7 +17,7 @@ Last updated: 2026-12-20
 - **M1 - C++ freestanding foundation**: complete.
 - **M2 - paging and memory protection**: complete.
 - **M3 - platform and interrupt-controller modernization**: complete.
-- **M4 - execution model**: **stages 1-5 complete** (kernel threads, preemptive scheduler, processes and address spaces, syscalls and privilege infrastructure, ELF loading and ring-3 user mode); Stage 6 (final integration verification) awaiting authorization.
+- **M4 - execution model**: **complete** (kernel threads, preemptive scheduler, processes and address spaces, syscalls and privilege infrastructure, ELF loading and ring-3 user mode, Stage 6 verification).
 
 ## M3 summary
 
@@ -78,30 +78,31 @@ Last updated: 2026-12-20
 ## Build status
 
 - `.\build.ps1` - **passing**. Produces
-  `build/esp/EFI/BOOT/BOOTX64.EFI` (115,712 bytes, PE32+, EFI application,
-  entry `efi_entry`), `build/user/hello.elf` (13,008-byte user program) and
-  `build/zenox.iso` (8,558,592 bytes).
+  `build/esp/EFI/BOOT/BOOTX64.EFI` (124,416 bytes, PE32+, EFI application,
+  entry `efi_entry`), `build/user/hello.elf` (13,040-byte user program) and
+  `build/zenox.iso` (8,566,784 bytes).
 - Toolchain: Clang 23.1.7, NASM 3.02, lld-link 23.1.7, QEMU 11.2.0, Python 3.15.
 
 ## Test results (verified)
 
 | Configuration | Result |
 |---|---|
-| ESP, 256 MiB | **21/21 boot checks**, 25/25 self-tests |
-| ISO, 256 MiB | **21/21 boot checks**, 25/25 self-tests |
-| ESP, 2048 MiB | **21/21 boot checks**, 25/25 self-tests |
-| ESP, 5120 MiB (RAM above 4 GiB) | **21/21 boot checks**, 25/25 self-tests |
-| ESP, `-smp 2` | **21/21 boot checks**, 25/25 self-tests |
-| ESP, `-cpu max` | **21/21 boot checks**, 25/25 self-tests |
+| ESP, 256 MiB | **21/21 boot checks**, 30/30 self-tests |
+| ISO, 256 MiB | **21/21 boot checks**, 30/30 self-tests |
+| ESP, 2048 MiB | **21/21 boot checks**, 30/30 self-tests |
+| ESP, 5120 MiB (RAM above 4 GiB) | **21/21 boot checks**, 30/30 self-tests |
+| ESP, `-smp 2` | **21/21 boot checks**, 30/30 self-tests |
+| ESP, `-cpu max` | **21/21 boot checks**, 30/30 self-tests |
 
-The 25 kernel self-test suites include strings, framebuffer, PMM, heap
+The 30 kernel self-test suites include strings, framebuffer, PMM, heap
 (slab/large/aligned/free/reuse/double-free), IDT (256 gates), timer rate
 accuracy (APIC vs PIT), RTC, CPUID/TSC, COM1/i8042, paging, protection and
 fault recovery, ACPI, APIC + vector registry, SMP topology, kernel threads,
 preemptive round-robin, sleep/wake, mutex, wait queue/lost wakeup, process
 isolation, TSS + IST privilege infrastructure, system calls + user pointers,
-ELF64 loader + validation, ring-3 user mode + process lifecycle, and the C++
-runtime.
+ELF64 loader + validation, ring-3 user mode + process lifecycle, simultaneous
+user processes, syscall fuzzing, privilege/return-context validation, process
+lifecycle stress, concurrency soak, and the C++ runtime.
 
 ## Verified limitations
 
@@ -165,6 +166,19 @@ panic path de-duplicated on serial.
 - The ELF rollback assertion counted only data pages, but page tables remain
   allocated until process exit; it now verifies the mappings directly.
 
+**M4 stage 6**:
+
+- The user program's inline `syscall` wrapper did not declare the ABI-clobbered
+  argument registers as clobbered; the compiler kept a live pointer in R8 and
+  the program wrote through NULL. Fixed with read-write register operands.
+- The kernel-controlled stop flag for the spinner processes was in the same
+  word the spinner increments (check/write race); the flag now lives in a
+  separate word of the private page.
+- The simultaneous-execution test sampled before the new threads had entered
+  their address spaces; it now settles one tick first.
+- The soak initially spawned only microsecond-long processes and never proved
+  ring-3 preemption; it now mixes in normal user programs that stay runnable.
+
 ## Other known limitations
 
 - Identity-mapped kernel only; no per-process address spaces, user mode or
@@ -186,20 +200,28 @@ panic path de-duplicated on serial.
   leak). See `docs/user-mode.md`.
 - The `tools/ovmf` blobs are unused and can be removed after review.
 
-## M4 remaining stage (6) - awaiting authorization
+## M4 Stage 6 summary
 
-Stages 1-5 are complete (see above). Remaining:
+Verification and hardening only - no new subsystem. Added five self-tests
+(simultaneous user processes, syscall fuzzing, privilege/return-context
+validation, process lifecycle stress, concurrency soak), fixed test and user
+program defects, and produced the release audit. Full evidence is in
+`docs/stage6-verification.md`.
 
-- **Stage 6 - final integration and verification**:
-  - prove two user processes are alive at the same time (not merely run
-    back-to-back), with interleaved execution,
-  - fuzz syscall arguments and invalid return contexts,
-  - repeat the full boot matrix and a soak run,
-  - confirm every M0-M3 regression test is green,
-  - final documentation and a release checklist.
+## M5 - proposed, awaiting authorization
 
-Exit criteria: two isolated user processes execute concurrently under the
-preemptive scheduler while every previous milestone test stays green.
+**Storage and the virtual filesystem** (the next major subsystem):
+
+1. virtio-blk (and AHCI) block driver with a request queue.
+2. Block layer and partition parsing (GPT/MBR).
+3. VFS with mount points, inodes and file descriptors; FAT read/write first.
+4. File syscalls: open, read, write, close, stat, seek, getdents.
+5. An init user process and a user-space shell kept beside the kernel shell.
+6. Tests: persistence across reboot, corrupted media, ENOSPC, power-cut
+   recovery, and the full M0-M4 matrix.
+
+Exit criteria: a user program reads and writes files on a virtual disk through
+syscalls, and the data survives a reboot.
 
 ## Dependencies
 

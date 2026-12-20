@@ -1801,6 +1801,387 @@ static void test_usermode(void)
     test_report(fails == 0, "ring 3 user mode + process lifecycle", detail);
 }
 
+static uint64_t thread_id_for_cr3(uint64_t cr3)
+{
+    for (uint32_t i = 0; i < THREAD_MAX; i++) {
+        const thread_t *t = thread_at(i);
+        if (t->state != THREAD_UNUSED && t->cr3 == cr3) {
+            return t->id;
+        }
+    }
+    return ~0ull;
+}
+
+static process_t *find_process(uint32_t pid)
+{
+    for (uint32_t i = 0; i < PROCESS_MAX; i++) {
+        process_t *p = (process_t *)process_at(i);
+        if (p->state != PROCESS_UNUSED && p->pid == pid) {
+            return p;
+        }
+    }
+    return NULL;
+}
+
+static process_t *find_process_by_mode(uint64_t mode)
+{
+    process_t *found = NULL;
+    for (uint32_t i = 0; i < PROCESS_MAX; i++) {
+        process_t *p = (process_t *)process_at(i);
+        if (p->state != PROCESS_UNUSED && p->mode == mode) {
+            found = p; /* keep the newest slot */
+        }
+    }
+    return found;
+}
+
+static bool read_canary(const process_t *p, uint64_t *value)
+{
+    page_flags_t f;
+    if (!p || p->canary_va == 0 || !paging_query_in(p->pml4, p->canary_va, &f)) {
+        return false;
+    }
+    *value = *(volatile uint64_t *)(uintptr_t)f.phys;
+    return true;
+}
+
+static bool write_canary(const process_t *p, uint64_t value)
+{
+    page_flags_t f;
+    if (!p || p->canary_va == 0 || !paging_query_in(p->pml4, p->canary_va, &f)) {
+        return false;
+    }
+    /* Offset 8 is the stop flag; user code never writes it. */
+    *(volatile uint64_t *)(uintptr_t)(f.phys + 8) = value;
+    return true;
+}
+
+#define SPIN_STOP_MAGIC 0x53544F50ull
+
+static void test_simultaneous(void)
+{
+    unsigned fails = 0;
+    const size_t size = (size_t)(user_elf_end - user_elf_start);
+
+    wait_threads_idle();
+    const uint32_t rec0 = process_exit_record_count();
+    if (!process_spawn_user("spin-a", user_elf_start, size, 4, 0, NULL)) fails |= 1u << 0;
+    if (!process_spawn_user("spin-b", user_elf_start, size, 4, 0, NULL)) fails |= 1u << 0;
+
+    thread_sleep(1); /* let both spinners enter their address spaces */
+
+    uint64_t pid_a = 0, pid_b = 0, tid_a = 0, tid_b = 0, cr3_a = 0, cr3_b = 0;
+    uint64_t cnt_a0 = 0, cnt_b0 = 0, cnt_a1 = 0, cnt_b1 = 0;
+
+    /* Inspect both PCBs at the same instant, with interrupts disabled so the
+     * reaper cannot clear them mid-inspection. */
+    uint64_t flags = irq_save();
+    process_t *a = NULL;
+    process_t *b = NULL;
+    for (uint32_t i = 0; i < PROCESS_MAX; i++) {
+        process_t *p = (process_t *)process_at(i);
+        if (p->state == PROCESS_UNUSED || p->mode != 4) {
+            continue;
+        }
+        if (!a) {
+            a = p;
+        } else if (!b) {
+            b = p;
+        }
+    }
+    bool overlap = a && b && a != b;
+    if (overlap) {
+        pid_a = a->pid;
+        pid_b = b->pid;
+        cr3_a = a->pml4;
+        cr3_b = b->pml4;
+        tid_a = thread_id_for_cr3(cr3_a);
+        tid_b = thread_id_for_cr3(cr3_b);
+        overlap = read_canary(a, &cnt_a0) && read_canary(b, &cnt_b0) &&
+                  tid_a != ~0ull && tid_b != ~0ull && cr3_a != cr3_b;
+    }
+    irq_restore(flags);
+    if (!overlap) fails |= 1u << 1;
+
+    thread_sleep(1); /* let both run under timer preemption */
+
+    flags = irq_save();
+    process_t *a2 = find_process((uint32_t)pid_a);
+    process_t *b2 = find_process((uint32_t)pid_b);
+    bool overlap2 = a2 && b2 && a2 != b2 && read_canary(a2, &cnt_a1) && read_canary(b2, &cnt_b1);
+    /* Release every spinner now that both samples are taken - even when the
+     * sample failed, so a failure cannot hang the remaining tests. */
+    for (uint32_t i = 0; i < PROCESS_MAX; i++) {
+        process_t *p = (process_t *)process_at(i);
+        if (p->state != PROCESS_UNUSED && p->mode == 4) {
+            write_canary(p, SPIN_STOP_MAGIC);
+        }
+    }
+    irq_restore(flags);
+    if (!overlap2) fails |= 1u << 2;
+
+    const uint64_t da = cnt_a1 - cnt_a0;
+    const uint64_t db = cnt_b1 - cnt_b0;
+    if (da == 0 || db == 0) fails |= 1u << 3;          /* both made progress */
+    if (da > db * 20u || db > da * 20u) fails |= 1u << 4; /* neither monopolized */
+
+    if (!wait_exit_records(rec0 + 2, 500)) fails |= 1u << 5;
+    const process_exit_record_t *r0 = process_exit_record(rec0);
+    const process_exit_record_t *r1 = process_exit_record(rec0 + 1);
+    if (!record_is_normal(r0) || !record_is_normal(r1)) fails |= 1u << 6;
+    if (r0 && r1 && r0->status == r1->status) fails |= 1u << 6;
+
+    /* One process dies (probe) while the other survives and exits cleanly. */
+    wait_threads_idle();
+    const uint32_t rec1 = process_exit_record_count();
+    if (!process_spawn_user("survivor", user_elf_start, size, 4, 0, NULL)) fails |= 1u << 7;
+    flags = irq_save();
+    process_t *sv = find_process_by_mode(4);
+    const uint64_t sv_pid = sv ? sv->pid : 0;
+    const uint64_t sv_canary = sv ? sv->canary_va : 0;
+    irq_restore(flags);
+    if (!process_spawn_user("attacker", user_elf_start, size, 2, sv_canary, NULL)) fails |= 1u << 7;
+    if (!wait_exit_records(rec1 + 1, 500)) fails |= 1u << 8; /* the attacker faults */
+    flags = irq_save();
+    process_t *sv2 = find_process((uint32_t)sv_pid);
+    if (sv2) {
+        write_canary(sv2, SPIN_STOP_MAGIC); /* release the survivor */
+    }
+    irq_restore(flags);
+    if (!wait_exit_records(rec1 + 2, 500)) fails |= 1u << 8;
+    r0 = process_exit_record(rec1);
+    r1 = process_exit_record(rec1 + 1);
+    const bool saw_fault = record_is_fault(r0) || record_is_fault(r1);
+    const bool saw_survivor = (r0 && r0->pid == sv_pid && record_is_normal(r0)) ||
+                              (r1 && r1->pid == sv_pid && record_is_normal(r1));
+    if (!saw_fault || !saw_survivor) fails |= 1u << 8;
+
+    char detail[210];
+    if (fails == 0) {
+        ksnprintf(detail, sizeof(detail),
+                  "overlap pid %u/tid %llu/cr3 %p + pid %u/tid %llu/cr3 %p, counters +%llu/+%llu, survivor pid %u",
+                  (unsigned)pid_a, (unsigned long long)tid_a, (void *)(uintptr_t)cr3_a,
+                  (unsigned)pid_b, (unsigned long long)tid_b, (void *)(uintptr_t)cr3_b,
+                  (unsigned long long)da, (unsigned long long)db, (unsigned)sv_pid);
+    } else {
+        ksnprintf(detail, sizeof(detail), "failure bitmask 0x%x", fails);
+    }
+    test_report(fails == 0, "simultaneous user processes", detail);
+}
+
+static void test_syscall_fuzz(void)
+{
+    unsigned fails = 0;
+    mem_stats_t m0, m1;
+    pmm_stats(&m0);
+
+    const uint64_t bad_nrs[] = { SYS_COUNT, SYS_COUNT + 1, 255, 256, 999, ~0ull };
+    for (uint32_t i = 0; i < sizeof(bad_nrs) / sizeof(bad_nrs[0]); i++) {
+        if ((int64_t)syscall_dispatch(bad_nrs[i], 0, 0, 0, 0, 0, 0) != ZX_ERR(ZX_ENOSYS)) {
+            fails |= 1u << 0;
+        }
+    }
+
+    const uint64_t kptr = (uint64_t)(uintptr_t)&fails;
+    struct {
+        uint64_t fd, buf, len;
+        int64_t expect;
+    } cases[] = {
+        { 1, PAGING_USER_BASE, 8, ZX_ERR(ZX_EFAULT) },                        /* unmapped */
+        { 1, kptr, 8, ZX_ERR(ZX_EFAULT) },                                    /* kernel ptr */
+        { 1, PAGING_USER_BASE + PAGING_USER_WINDOW - 4, 8, ZX_ERR(ZX_EFAULT) }, /* crosses end */
+        { 1, ~0ull, 2, ZX_ERR(ZX_EFAULT) },                                   /* overflow */
+        { 0, PAGING_USER_BASE, 8, ZX_ERR(ZX_EBADF) },
+        { 2, PAGING_USER_BASE, 8, ZX_ERR(ZX_EBADF) },
+        { 1, PAGING_USER_BASE, 0, 0 },                                        /* zero length */
+        { 1, PAGING_USER_BASE, 4097, ZX_ERR(ZX_EINVAL) },                     /* oversized */
+        { 1, PAGING_USER_BASE, ~0ull, ZX_ERR(ZX_EINVAL) },
+    };
+    for (uint32_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        if ((int64_t)syscall_dispatch(SYS_WRITE, cases[i].fd, cases[i].buf, cases[i].len,
+                                      0, 0, 0) != cases[i].expect) {
+            fails |= 1u << 1;
+        }
+    }
+
+    if ((int64_t)syscall_dispatch(SYS_SLEEP, 360001, 0, 0, 0, 0, 0) != ZX_ERR(ZX_EINVAL)) fails |= 1u << 2;
+    if ((int64_t)syscall_dispatch(SYS_SLEEP, ~0ull, 0, 0, 0, 0, 0) != ZX_ERR(ZX_EINVAL)) fails |= 1u << 2;
+    if ((int64_t)syscall_dispatch(SYS_INFO, 8, 0, 0, 0, 0, 0) != ZX_ERR(ZX_EINVAL)) fails |= 1u << 3;
+    if ((int64_t)syscall_dispatch(SYS_INFO, ~0ull, 0, 0, 0, 0, 0) != ZX_ERR(ZX_EINVAL)) fails |= 1u << 3;
+    for (int i = 0; i < 3; i++) {
+        if ((int64_t)syscall_dispatch(SYS_EXIT, (uint64_t)i, 0, 0, 0, 0, 0) != ZX_ERR(ZX_EPERM)) {
+            fails |= 1u << 4; /* the shell thread can never be terminated */
+        }
+    }
+
+    pmm_stats(&m1);
+    if (m1.free_pages != m0.free_pages || m1.heap_live_allocs != m0.heap_live_allocs) {
+        fails |= 1u << 5; /* malformed requests allocated nothing */
+    }
+
+    /* The same fuzz from ring 3: the user program checks the error codes. */
+    wait_threads_idle();
+    const uint32_t rec0 = process_exit_record_count();
+    const size_t size = (size_t)(user_elf_end - user_elf_start);
+    if (!process_spawn_user("sys-fuzz", user_elf_start, size, 6, 0, NULL)) fails |= 1u << 6;
+    if (!wait_exit_records(rec0 + 1, 300)) fails |= 1u << 6;
+    const process_exit_record_t *r = process_exit_record(rec0);
+    if (!r || !r->valid || r->status != 0) fails |= 1u << 6;
+
+    char detail[160];
+    if (fails == 0) {
+        ksnprintf(detail, sizeof(detail),
+                  "%u boundary/unknown numbers, bad pointers, lengths, fds, info fields and exit attempts rejected; ring-3 fuzz clean",
+                  (unsigned)(sizeof(bad_nrs) / sizeof(bad_nrs[0])));
+    } else {
+        ksnprintf(detail, sizeof(detail), "failure bitmask 0x%x", fails);
+    }
+    test_report(fails == 0, "syscall fuzzing", detail);
+}
+
+static void test_return_context(void)
+{
+    unsigned fails = 0;
+    const uint64_t cases[] = {
+        0, PAGING_USER_BASE - 1, PAGING_USER_BASE, PAGING_USER_BASE + PAGE_SIZE,
+        PAGING_USER_BASE + PAGING_USER_WINDOW - 1, PAGING_USER_BASE + PAGING_USER_WINDOW,
+        0x00007FFFFFFFFFFFull, 0xFFFF800000000000ull, ~0ull
+    };
+    for (uint32_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        for (uint32_t j = 0; j < sizeof(cases) / sizeof(cases[0]); j++) {
+            const bool expected =
+                cases[i] >= PAGING_USER_BASE && cases[i] < PAGING_USER_BASE + PAGING_USER_WINDOW &&
+                cases[j] >= PAGING_USER_BASE && cases[j] < PAGING_USER_BASE + PAGING_USER_WINDOW;
+            if (syscall_return_is_safe(cases[i], cases[j]) != expected) {
+                fails |= 1u << 0;
+            }
+        }
+    }
+
+    /* Ring-3 syscall returning with an unmapped user stack pointer: the next
+     * stack access faults and the process is terminated, not the kernel. */
+    wait_threads_idle();
+    const uint32_t rec0 = process_exit_record_count();
+    const size_t size = (size_t)(user_elf_end - user_elf_start);
+    if (!process_spawn_user("bad-stack", user_elf_start, size, 7, PAGING_USER_BASE, NULL)) {
+        fails |= 1u << 1;
+    }
+    if (!wait_exit_records(rec0 + 1, 300)) fails |= 1u << 1;
+    if (!record_is_fault(process_exit_record(rec0))) fails |= 1u << 1;
+
+    char detail[160];
+    if (fails == 0) {
+        ksnprintf(detail, sizeof(detail),
+                  "%u x %u return-context combinations checked; unmapped ring-3 return stack terminated the process",
+                  (unsigned)(sizeof(cases) / sizeof(cases[0])),
+                  (unsigned)(sizeof(cases) / sizeof(cases[0])));
+    } else {
+        ksnprintf(detail, sizeof(detail), "failure bitmask 0x%x", fails);
+    }
+    test_report(fails == 0, "privilege/return-context validation", detail);
+}
+
+static void test_stress(void)
+{
+    unsigned fails = 0;
+    const size_t size = (size_t)(user_elf_end - user_elf_start);
+    const uint32_t rounds = 30;
+
+    wait_threads_idle();
+    mem_stats_t m0, m_mid, m1;
+    pmm_stats(&m0);
+    uint32_t rec = process_exit_record_count();
+
+    for (uint32_t i = 0; i < rounds; i++) {
+        const uint32_t mode = (i % 4u == 3u) ? 1u : 5u;
+        const uint64_t probe = mode == 1u ? (uint64_t)(uintptr_t)&g_test_pass : 0;
+        if (!process_spawn_user(mode == 1u ? "stress-fault" : "stress-quick",
+                                user_elf_start, size, mode, probe, NULL)) {
+            fails |= 1u << 0;
+        }
+        if (!wait_exit_records(rec + i + 1u, 100)) {
+            fails |= 1u << 1;
+        }
+        if (i == rounds / 2u - 1u) {
+            wait_threads_idle();
+            pmm_stats(&m_mid);
+        }
+    }
+    if (!wait_exit_records(rec + rounds, 1000)) fails |= 1u << 1;
+    wait_threads_idle();
+    pmm_stats(&m1);
+
+    if (m1.free_pages != m0.free_pages) fails |= 1u << 2;
+    if (m_mid.free_pages != m0.free_pages) fails |= 1u << 2;
+
+    char detail[160];
+    if (fails == 0) {
+        ksnprintf(detail, sizeof(detail),
+                  "%u spawn/exit cycles (mixed faults), free pages %llu -> %llu -> %llu",
+                  (unsigned)rounds, (unsigned long long)m0.free_pages,
+                  (unsigned long long)m_mid.free_pages, (unsigned long long)m1.free_pages);
+    } else {
+        ksnprintf(detail, sizeof(detail), "failure bitmask 0x%x (free %llu -> %llu)",
+                  fails, (unsigned long long)m0.free_pages, (unsigned long long)m1.free_pages);
+    }
+    test_report(fails == 0, "process lifecycle stress", detail);
+}
+
+static void test_soak(void)
+{
+    unsigned fails = 0;
+    const size_t size = (size_t)(user_elf_end - user_elf_start);
+
+    wait_threads_idle();
+    mem_stats_t m0, m1;
+    pmm_stats(&m0);
+    const uint64_t irqs0 = thread_user_irqs();
+    const uint64_t start = timer_ticks();
+    const uint32_t rec = process_exit_record_count();
+    uint32_t spawned = 0;
+    uint32_t samples = 0;
+    uint64_t min_free = ~0ull;
+
+    while (timer_ticks() - start < 200u && spawned < 60u) { /* up to 2 s */
+        for (int k = 0; k < 2; k++) {
+            const uint32_t sel = (spawned + (uint32_t)k) % 4u;
+            const uint32_t mode = sel == 0u ? 0u : (sel == 1u ? 1u : 5u);
+            const uint64_t probe = mode == 1u ? (uint64_t)(uintptr_t)&g_test_pass : 0;
+            if (process_spawn_user("soak", user_elf_start, size, mode, probe, NULL)) {
+                spawned++;
+            }
+        }
+        if (!wait_exit_records(rec + spawned, 100)) fails |= 1u << 0;
+        mem_stats_t s;
+        pmm_stats(&s);
+        if (s.free_pages < min_free) min_free = s.free_pages;
+        samples++;
+        thread_sleep(1);
+    }
+
+    if (!wait_exit_records(rec + spawned, 500)) fails |= 1u << 1;
+    wait_threads_idle();
+    pmm_stats(&m1);
+    if (m1.free_pages != m0.free_pages) fails |= 1u << 2;
+    if (thread_user_irqs() <= irqs0) fails |= 1u << 3; /* ring-3 preemption happened */
+    if (spawned < 20u) fails |= 1u << 4;
+    if (process_exit_record_count() < rec + spawned) fails |= 1u << 1;
+
+    char detail[200];
+    if (fails == 0) {
+        ksnprintf(detail, sizeof(detail),
+                  "%u processes over %llu ms in %u samples (min live free %llu), ring-3 IRQs +%llu, free %llu -> %llu",
+                  (unsigned)spawned, (unsigned long long)((timer_ticks() - start) * 10u),
+                  (unsigned)samples, (unsigned long long)min_free,
+                  (unsigned long long)(thread_user_irqs() - irqs0),
+                  (unsigned long long)m0.free_pages, (unsigned long long)m1.free_pages);
+    } else {
+        ksnprintf(detail, sizeof(detail), "failure bitmask 0x%x (free %llu -> %llu)",
+                  fails, (unsigned long long)m0.free_pages, (unsigned long long)m1.free_pages);
+    }
+    test_report(fails == 0, "concurrency soak", detail);
+}
+
 static int cmd_selftest(int argc, char **argv)
 {
     (void)argc;
@@ -1837,6 +2218,11 @@ static int cmd_selftest(int argc, char **argv)
     test_syscall();
     test_elf();
     test_usermode();
+    test_simultaneous();
+    test_syscall_fuzz();
+    test_return_context();
+    test_stress();
+    test_soak();
 
     int cpp_failures = cpp_selftest();
     char cpp_detail[64];

@@ -25,8 +25,8 @@ static uint64_t  g_switches;
 static process_exit_record_t g_exit_records[EXIT_RECORD_MAX];
 static uint32_t g_exit_record_count;
 
-extern void enter_user_mode(uint64_t rip, uint64_t rsp, uint64_t arg1, uint64_t arg2)
-    __attribute__((noreturn));
+extern void enter_user_mode(uint64_t rip, uint64_t rsp, uint64_t arg1, uint64_t arg2,
+                            uint64_t arg3) __attribute__((noreturn));
 
 void process_init(void)
 {
@@ -230,7 +230,7 @@ static void user_trampoline(void *arg)
 {
     process_t *p = (process_t *)arg;
     process_enter(p);
-    enter_user_mode(p->entry, p->stack_top - 8, p->mode, p->probe);
+    enter_user_mode(p->entry, p->stack_top - 8, p->mode, p->probe, p->aux);
     __builtin_unreachable();
 }
 
@@ -274,6 +274,7 @@ bool process_spawn_user(const char *name, const void *elf, size_t size,
         *(volatile uint64_t *)(uintptr_t)f.phys = 0xCAFED00D00000000ull | p->pid;
     }
     p->canary_va = canary_va;
+    p->aux = canary_va;
     if (canary_out) {
         *canary_out = canary_va;
     }

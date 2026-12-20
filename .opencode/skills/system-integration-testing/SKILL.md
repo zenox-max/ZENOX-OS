@@ -40,6 +40,18 @@ automated test exercises the real system behavior and the evidence is stored.
 - Failure injection: missing firmware features, corrupted files, device
   removal, low memory.
 
+## Current ZenoxOS implementation (M4 Stage 6)
+
+- Prove concurrency by inspecting both PCBs at the same instant (interrupts
+  disabled) and showing both processes' private counters advance - never by
+  sequential exit records alone.
+- Count ring-3 timer interrupts (`thread_user_irqs`) as preemption evidence.
+- Stress and soak with PMM baselines before, during and after; require an
+  exact return to baseline (baselines differ per firmware/CPU configuration).
+- Fuzz syscall numbers, pointers, lengths, descriptors and return contexts,
+  asserting the documented error codes and unchanged allocator state.
+- Audit findings and unresolved risks live in `docs/stage6-verification.md`.
+
 ## Recommended workflow
 
 1. Write the acceptance criterion as a failing assertion first.

@@ -360,7 +360,7 @@ def main():
         out = run_cmd("logo")
         check("logo prints banner", "ZENOX OS v0.1.0" in out and "_____" in out)
 
-        out = run_cmd("selftest", timeout=30.0)
+        out = run_cmd("selftest", timeout=120.0)
         clean = out.replace("\r\n", "\n")
         check("selftest: all suites passed", "SELFTEST COMPLETE:" in clean and " 0 failed" in clean and "[ FAIL ]" not in clean)
         m = re.search(r"SELFTEST COMPLETE: (\d+) passed, (\d+) failed", clean)

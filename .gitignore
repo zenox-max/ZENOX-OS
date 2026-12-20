@@ -1,0 +1,13 @@
+# Build outputs and generated artifacts
+build/
+
+# Third-party firmware blobs (download with tools/fetch-tools.ps1)
+tools/ovmf/*.fd
+
+# Logs and captures
+*.log
+*.ppm
+
+# Python bytecode
+__pycache__/
+*.pyc

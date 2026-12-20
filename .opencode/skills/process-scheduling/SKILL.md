@@ -1,0 +1,121 @@
+---
+name: process-scheduling
+description: Process, thread and scheduler engineering for ZenoxOS. Covers task control blocks, kernel stacks, context switching, preemption, run queues, wait queues, user-mode entry, syscalls, FPU state and SMP affinity. Use when introducing multitasking, changing scheduling policy or debugging hangs, lost wakeups and priority problems.
+---
+
+# ZenoxOS Process and Scheduling
+
+The current kernel is single-threaded: the shell runs in ring 0 and interrupts
+provide concurrency only through short handlers. This skill owns the transition
+to real tasks - kernel threads first, user processes later - without breaking
+interrupts or memory safety.
+
+## Engineering responsibilities
+
+- Define the task model: process, thread, address space, capabilities.
+- Implement context switching (assembly) and the scheduler (C).
+- Provide idle, sleep, wakeup, yield and preemption paths.
+- Manage kernel stacks, TSS `rsp0`, per-CPU state and (later) `swapgs`.
+- Define the syscall ABI and the user-mode transition.
+- Save and restore FPU/SIMD state correctly (`fxsave`/`xsave`).
+- Handle process creation, teardown, zombie reaping and resource limits.
+- Provide fair CPU allocation, priorities and future SMP load balancing.
+
+## When this skill activates
+
+- Adding kernel threads, tasks or a scheduler.
+- Implementing `syscall`, user mode, `fork`/`exec`, or a process API.
+- Debugging hangs, deadlocks, lost wakeups, starvation or corrupt stacks.
+- Changing timer/preemption behavior.
+- Adding blocking primitives: wait queues, mutexes, semaphores, futexes.
+
+## Required technical knowledge
+
+- Task states: runnable, running, sleeping, blocked, stopped, zombie.
+- PCB/TCB contents: saved registers, stack pointer, page table, FPU area,
+  credentials, parent, children, signal state.
+- Context switch mechanics: save callee-saved registers, switch stack, CR3,
+  GS base, TSS `rsp0`, then restore.
+- Preemption: from the timer IRQ, with the interrupted frame becoming the
+  task's saved context; never switch while holding locks.
+- Scheduler algorithms: round robin, MLFQ, priority, CFS/EEVDF; tradeoffs and
+  latency targets.
+- Syscall entry: `syscall`/`sysret` vs `int`, LSTAR/STAR/FMASK, `swapgs`,
+  kernel stack selection, register marshalling.
+- Synchronization: spinlocks, mutexes, condition variables, futex, priority
+  inheritance, deadlock detection.
+- FPU state ownership and lazy switching.
+- SMP: per-CPU run queues, affinity, IPI reschedule, load balancing.
+
+## Recommended workflow
+
+1. Start with cooperative kernel threads and an explicit `yield()`.
+2. Add the idle task and make `hlt` the only idle behavior.
+3. Add timer-based preemption only after the cooperative path is stable.
+4. Test with two threads that share a counter and print their IDs.
+5. Add sleeping and wakeup with a tick-based timer wheel or wait queue.
+6. Only then design user mode: address spaces, TSS, syscall ABI, ELF loader.
+7. Keep every step bootable and covered by an integration test.
+
+## Implementation standards
+
+- Never call the scheduler while holding a spinlock, with interrupts disabled
+  in an unknown state, or from an arbitrary IRQ context.
+- Separate policy (which task) from mechanism (switch).
+- Kernel stacks are fixed-size with guard pages; overflow is a panic.
+- Always have an idle task per CPU.
+- Preserve all ABI registers; validate the saved context before `iretq`.
+- Clear or initialize FPU state for new tasks.
+- Every blocking primitive needs a documented wakeup invariant.
+- User pointers are never trusted: validate ranges and copy explicitly.
+- Measure context-switch cost and scheduler latency; record numbers.
+
+## Testing and verification
+
+- Two-thread preemption test with an alternating output pattern.
+- Sleep/wake test: thread A sleeps N ticks while B runs, then A resumes.
+- Stress: many threads allocating and exiting; watch for stack and heap leaks.
+- Lost-wakeup test with a producer blocked on a full queue.
+- Priority inversion test once priorities exist.
+- Deliberate stack overflow must hit the guard page and report cleanly.
+- Soak test for hours under QEMU to detect slow corruption.
+
+## Common engineering mistakes
+
+- Switching stacks before saving all registers (or vice versa).
+- Forgetting to save/restore FPU/SIMD state, or corrupting it across switches.
+- Calling `schedule()` with interrupts disabled and never restoring them.
+- Holding a lock across a context switch - the classic deadlock.
+- Lost wakeups: checking the condition after deciding to sleep, without the
+  same lock held.
+- Using the timer IRQ to switch without treating the interrupted frame as the
+  task's context.
+- Forgetting `TSS.rsp0` updates when switching to user tasks.
+- Reaping a zombie's address space before its parent reads the exit status.
+- Missing `swapgs` symmetry on entry/exit.
+- No idle task, so the CPU busy-loops.
+
+## Security and performance considerations
+
+- Process isolation depends on address-space switching and privilege levels;
+  coordinate with `memory-management` and `os-security-engineering`.
+- Validate syscall arguments, canonical addresses and capabilities.
+- Enforce resource limits to prevent fork bombs and memory exhaustion.
+- Context switch cost matters: avoid global locks and unnecessary TLB flushes.
+- Prefer tickless idle and event-driven wakeups where possible.
+
+## Integration with other ZenoxOS components
+
+- `memory-management` - address spaces, kernel stacks, copy-on-write.
+- `interrupt-management` - timer preemption, IPIs, syscall vector.
+- `x86-64-assembly` - switch routine, TSS, syscall entry.
+- `os-security-engineering` - privilege boundaries and sandboxing.
+- `app-compatibility-engineering` - process ABI expected by runtimes.
+- `low-resource-optimization` - scheduler overhead and idle behavior.
+
+## Documentation requirements
+
+- State machine diagram and scheduler policy document.
+- Syscall ABI reference (number, arguments, return values, errors).
+- Concurrency rules: which functions may sleep, lock ordering, IRQ context.
+- Measured context-switch and wakeup latency in `docs/`.

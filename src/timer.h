@@ -1,0 +1,12 @@
+#pragma once
+#include <stdint.h>
+
+#define TIMER_HZ 100u /* PIT channel 0 tick rate */
+
+void     timer_init(void);
+void     timer_on_irq(void);
+uint64_t timer_ticks(void);
+uint64_t timer_seconds(void);
+void     timer_wait_ticks(uint64_t n);
+void     timer_calibrate_tsc(void);
+uint64_t timer_tsc_khz(void);

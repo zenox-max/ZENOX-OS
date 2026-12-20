@@ -1,0 +1,34 @@
+{
+  "id": "kernel-development",
+  "name": "ZenoxOS Kernel Development",
+  "version": "1.0.0",
+  "description": "Specialized C++ and Assembly kernel engineering for ZenoxOS.",
+  "project": "ZenoxOS",
+  "category": "operating-system-development",
+  "architecture": "x86_64",
+  "boot_protocol": "UEFI",
+  "languages": ["C++", "Assembly"],
+  "responsibilities": [
+    "Kernel initialization",
+    "CPU management",
+    "Memory management integration",
+    "Interrupt handling",
+    "System calls",
+    "Hardware abstraction"
+  ],
+  "integrations": [
+    "os-architecture",
+    "memory-management",
+    "interrupt-management",
+    "device-driver-development"
+  ],
+  "testing": {
+    "environment": "QEMU",
+    "required": true
+  },
+  "safety": {
+    "protect_existing_code": true,
+    "require_verification": true,
+    "avoid_unverified_implementations": true
+  }
+}

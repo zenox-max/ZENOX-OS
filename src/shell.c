@@ -1,0 +1,1005 @@
+#include "shell.h"
+#include "console.h"
+#include "gfx.h"
+#include "string.h"
+#include "memory.h"
+#include "timer.h"
+#include "cpu.h"
+#include "io.h"
+#include "rtc.h"
+#include "power.h"
+#include "keyboard.h"
+#include "serial.h"
+#include "keys.h"
+#include "kernel.h"
+#include "version.h"
+#include "efi.h"
+#include <stdbool.h>
+
+/* ================================================================== */
+/* Command table                                                       */
+/* ================================================================== */
+typedef int (*cmd_fn_t)(int argc, char **argv);
+
+typedef struct {
+    const char *name;
+    const char *alias;
+    const char *desc;
+    cmd_fn_t    fn;
+} cmd_t;
+
+static int cmd_help(int argc, char **argv);
+static int cmd_about(int argc, char **argv);
+static int cmd_clear(int argc, char **argv);
+static int cmd_cpu(int argc, char **argv);
+static int cmd_date(int argc, char **argv);
+static int cmd_echo(int argc, char **argv);
+static int cmd_logo(int argc, char **argv);
+static int cmd_mem(int argc, char **argv);
+static int cmd_poweroff(int argc, char **argv);
+static int cmd_reboot(int argc, char **argv);
+static int cmd_selftest(int argc, char **argv);
+static int cmd_uptime(int argc, char **argv);
+
+static const cmd_t g_cmds[] = {
+    { "help",     NULL,   "Show this command list",                       cmd_help     },
+    { "about",    "ver",  "OS, build and firmware information",           cmd_about    },
+    { "clear",    NULL,   "Clear the terminal",                           cmd_clear    },
+    { "cpu",      NULL,   "CPU vendor, brand, features and TSC clock",    cmd_cpu      },
+    { "date",     "time", "Read the CMOS real-time clock (UTC)",          cmd_date     },
+    { "echo",     NULL,   "Print the given text back",                    cmd_echo     },
+    { "logo",     NULL,   "Print the ZENOX banner",                       cmd_logo     },
+    { "mem",      NULL,   "Memory map summary and allocator statistics",  cmd_mem      },
+    { "poweroff", "off",  "Power off the machine via ACPI",               cmd_poweroff },
+    { "reboot",   NULL,   "Reset the machine",                            cmd_reboot   },
+    { "selftest", NULL,   "Run the kernel self-test suite",               cmd_selftest },
+    { "uptime",   NULL,   "Time elapsed since boot and TSC frequency",    cmd_uptime   },
+};
+
+#define CMD_COUNT (sizeof(g_cmds) / sizeof(g_cmds[0]))
+
+static const cmd_t *find_cmd(const char *name)
+{
+    for (size_t i = 0; i < CMD_COUNT; i++) {
+        if (strcmp(g_cmds[i].name, name) == 0 ||
+            (g_cmds[i].alias && strcmp(g_cmds[i].alias, name) == 0)) {
+            return &g_cmds[i];
+        }
+    }
+    return NULL;
+}
+
+/* ================================================================== */
+/* Shared helpers                                                      */
+/* ================================================================== */
+static void fmt_mib(char *buf, size_t cap, uint64_t bytes)
+{
+    uint64_t whole = bytes >> 20;
+    uint64_t tenth = ((bytes & 0xFFFFFu) * 10u) >> 20;
+    ksnprintf(buf, cap, "%llu.%llu MiB", (unsigned long long)whole, (unsigned long long)tenth);
+}
+
+static void refresh_status(void)
+{
+    mem_stats_t s;
+    pmm_stats(&s);
+    uint64_t free_mib = (s.free_pages * PAGE_SIZE) >> 20;
+    con_update_status(timer_seconds(), free_mib);
+}
+
+/* ================================================================== */
+/* Commands                                                            */
+/* ================================================================== */
+static int cmd_help(int argc, char **argv)
+{
+    (void)argc;
+    (void)argv;
+    kprintf("\n");
+    con_set_color(ZX_COLOR_ACCENT);
+    kprintf("ZENOX shell commands\n");
+    con_reset_color();
+    for (size_t i = 0; i < CMD_COUNT; i++) {
+        char col[32];
+        if (g_cmds[i].alias) {
+            ksnprintf(col, sizeof(col), "%s, %s", g_cmds[i].name, g_cmds[i].alias);
+        } else {
+            ksnprintf(col, sizeof(col), "%s", g_cmds[i].name);
+        }
+        con_set_color(ZX_COLOR_WHITE);
+        kprintf("  %-18s", col);
+        con_reset_color();
+        kprintf(" %s\n", g_cmds[i].desc);
+    }
+    kprintf("\n  Line editing: Left/Right/Home/End, Up/Down history, Tab completion,\n");
+    kprintf("  Ctrl+L clear, Ctrl+U/K erase line, Ctrl+C cancel.\n");
+    return 0;
+}
+
+static int cmd_about(int argc, char **argv)
+{
+    (void)argc;
+    (void)argv;
+    const boot_info_t *boot = kernel_boot_info();
+    mem_stats_t s;
+    pmm_stats(&s);
+    const zx_framebuffer_t *fb = gfx_info();
+    char mib[32];
+
+    fmt_mib(mib, sizeof(mib), s.managed_pages * PAGE_SIZE);
+    const char *fmt = fb->pixel_format == ZX_PIXEL_BGR ? "BGR" :
+                      fb->pixel_format == ZX_PIXEL_RGB ? "RGB" : "bitmask";
+
+    kprintf("\n");
+    con_set_color(ZX_COLOR_ACCENT);
+    kprintf("  %s v%s \"%s\"\n", ZENOX_NAME, ZENOX_VERSION, ZENOX_CODENAME);
+    con_reset_color();
+    kprintf("  ------------------------------------------------------------------\n");
+    kprintf("  Kernel     : monolithic UEFI kernel, " ZENOX_ARCH ", C11 + NASM\n");
+    kprintf("  Built      : %s %s\n", __DATE__, __TIME__);
+    kprintf("  Toolchain  : Clang %d.%d.%d + NASM + lld-link (PE32+ EFI app)\n",
+            __clang_major__, __clang_minor__, __clang_patchlevel__);
+    kprintf("  Firmware   : UEFI %u.%u, %s\n",
+            (unsigned)(boot->firmware_revision >> 16),
+            (unsigned)(boot->firmware_revision & 0xFFFFu), boot->firmware_vendor);
+    kprintf("  ACPI RSDP  : %s\n", boot->acpi_rsdp ? "found via configuration table" : "not found");
+    kprintf("  Display    : %ux%u, 32-bpp %s, stride %u px\n", fb->width, fb->height, fmt, fb->stride);
+    kprintf("  Image      : %llu KiB loaded at %p\n",
+            (unsigned long long)(boot->image_size / 1024u),
+            (void *)(uintptr_t)boot->image_base);
+    kprintf("  Memory     : %s managed, %llu pages free\n", mib, (unsigned long long)s.free_pages);
+    kprintf("  Execution  : ring 0, single core, interrupts on, no scheduler yet\n");
+    return 0;
+}
+
+static int cmd_clear(int argc, char **argv)
+{
+    (void)argc;
+    (void)argv;
+    console_clear();
+    refresh_status();
+    return 0;
+}
+
+static void append_feature(char *buf, size_t cap, const char *name)
+{
+    size_t len = strlen(buf);
+    if (len > 0 && len + 1 < cap) {
+        buf[len++] = ' ';
+        buf[len] = '\0';
+    }
+    if (len + 1 < cap) {
+        ksnprintf(buf + len, cap - len, "%s", name);
+    }
+}
+
+static int cmd_cpu(int argc, char **argv)
+{
+    (void)argc;
+    (void)argv;
+    uint32_t r[4];
+    char vendor[13];
+
+    cpuid_leaf(0, 0, r);
+    uint32_t max_basic = r[0];
+    memcpy(vendor + 0, &r[1], 4);
+    memcpy(vendor + 4, &r[3], 4);
+    memcpy(vendor + 8, &r[2], 4);
+    vendor[12] = '\0';
+
+    cpuid_leaf(0x80000000u, 0, r);
+    char brand[49];
+    brand[0] = '\0';
+    if (r[0] >= 0x80000004u) {
+        for (uint32_t i = 0; i < 3; i++) {
+            cpuid_leaf(0x80000002u + i, 0, r);
+            memcpy(brand + i * 16, r, 16);
+        }
+        brand[48] = '\0';
+        char *b = brand;
+        while (*b == ' ') {
+            b++;
+        }
+        memmove(brand, b, strlen(b) + 1);
+    }
+
+    cpuid_leaf(1, 0, r);
+    uint32_t eax = r[0], ecx = r[2], edx = r[3];
+    uint32_t stepping = eax & 0xFu;
+    uint32_t base_model = (eax >> 4) & 0xFu;
+    uint32_t base_family = (eax >> 8) & 0xFu;
+    uint32_t ext_model = (eax >> 16) & 0xFu;
+    uint32_t ext_family = (eax >> 20) & 0xFFu;
+    uint32_t family = base_family == 0xFu ? base_family + ext_family : base_family;
+    uint32_t model = (base_family == 0x6u || base_family == 0xFu)
+                         ? ((ext_model << 4) | base_model) : base_model;
+
+    char feats[256];
+    feats[0] = '\0';
+    if (edx & (1u << 0))  append_feature(feats, sizeof(feats), "FPU");
+    if (edx & (1u << 4))  append_feature(feats, sizeof(feats), "TSC");
+    if (edx & (1u << 24)) append_feature(feats, sizeof(feats), "FXSR");
+    if (edx & (1u << 25)) append_feature(feats, sizeof(feats), "SSE");
+    if (edx & (1u << 26)) append_feature(feats, sizeof(feats), "SSE2");
+    if (ecx & (1u << 0))  append_feature(feats, sizeof(feats), "SSE3");
+    if (ecx & (1u << 9))  append_feature(feats, sizeof(feats), "SSSE3");
+    if (ecx & (1u << 19)) append_feature(feats, sizeof(feats), "SSE4.1");
+    if (ecx & (1u << 20)) append_feature(feats, sizeof(feats), "SSE4.2");
+    if (ecx & (1u << 25)) append_feature(feats, sizeof(feats), "AES");
+    if (ecx & (1u << 28)) append_feature(feats, sizeof(feats), "AVX");
+    if (ecx & (1u << 30)) append_feature(feats, sizeof(feats), "RDRAND");
+    if (max_basic >= 7u) {
+        cpuid_leaf(7, 0, r);
+        if (r[1] & (1u << 3)) append_feature(feats, sizeof(feats), "BMI1");
+        if (r[1] & (1u << 5)) append_feature(feats, sizeof(feats), "AVX2");
+        if (r[1] & (1u << 8)) append_feature(feats, sizeof(feats), "BMI2");
+    }
+    cpuid_leaf(0x80000001u, 0, r);
+    if (r[3] & (1u << 20)) append_feature(feats, sizeof(feats), "NX");
+    if (r[3] & (1u << 29)) append_feature(feats, sizeof(feats), "LM");
+
+    uint64_t khz = timer_tsc_khz();
+    kprintf("\n");
+    kprintf("  Vendor    : %s\n", vendor);
+    kprintf("  Brand     : %s\n", brand[0] ? brand : "(not reported)");
+    kprintf("  Family    : %u   Model: %u   Stepping: %u\n",
+            (unsigned)family, (unsigned)model, (unsigned)stepping);
+    kprintf("  TSC       : ~%llu.%03llu MHz (calibrated against the PIT)\n",
+            (unsigned long long)(khz / 1000u), (unsigned long long)(khz % 1000u));
+    kprintf("  Features  : %s\n", feats);
+    return 0;
+}
+
+static int cmd_date(int argc, char **argv)
+{
+    (void)argc;
+    (void)argv;
+    rtc_time_t t;
+    rtc_read(&t);
+    kprintf("CMOS RTC (UTC): %04u-%02u-%02u %02u:%02u:%02u\n",
+            (unsigned)t.year, (unsigned)t.month, (unsigned)t.day,
+            (unsigned)t.hour, (unsigned)t.minute, (unsigned)t.second);
+    return 0;
+}
+
+static int cmd_echo(int argc, char **argv)
+{
+    for (int i = 1; i < argc; i++) {
+        if (i > 1) {
+            con_putc(' ');
+        }
+        con_write(argv[i]);
+    }
+    con_putc('\n');
+    return 0;
+}
+
+static int cmd_logo(int argc, char **argv)
+{
+    (void)argc;
+    (void)argv;
+    con_set_color(ZX_COLOR_ACCENT);
+    kprintf("\n");
+    kprintf("        ______ ______ _   _  ____   __\n");
+    kprintf("       |__  / |  ____| \\ | |/ __ \\  \\ \\/ /\n");
+    kprintf("         / /  | |__  |  \\| | |  | |  \\  /\n");
+    kprintf("        / /_  |  __| | |\\  | |__| |  /  \\\n");
+    kprintf("       /____| |_____|_| \\_|\\____/  /_/\\_\\\n");
+    con_reset_color();
+    kprintf("        %s v%s \"%s\"  -  small UEFI x86_64 operating system\n\n",
+            ZENOX_NAME, ZENOX_VERSION, ZENOX_CODENAME);
+    return 0;
+}
+
+static int cmd_mem(int argc, char **argv)
+{
+    (void)argc;
+    (void)argv;
+    mem_stats_t s;
+    uint64_t pages[16];
+    pmm_stats(&s);
+    pmm_type_pages(pages);
+
+    char t[32], a[32], b[32], c[32], d[32];
+    fmt_mib(t, sizeof(t), s.total_bytes);
+    fmt_mib(a, sizeof(a), s.conventional_bytes);
+    fmt_mib(b, sizeof(b), s.managed_pages * PAGE_SIZE);
+    fmt_mib(c, sizeof(c), s.free_pages * PAGE_SIZE);
+    fmt_mib(d, sizeof(d), s.used_pages * PAGE_SIZE);
+
+    kprintf("\n");
+    con_set_color(ZX_COLOR_ACCENT);
+    kprintf("Physical memory\n");
+    con_reset_color();
+    kprintf("  Firmware map total : %12s\n", t);
+    kprintf("  Conventional RAM   : %12s  (%llu pages)\n", a, (unsigned long long)(s.conventional_bytes / PAGE_SIZE));
+    kprintf("  Managed by ZENOX   : %12s  (%llu pages, incl. reclaimed boot services)\n",
+            b, (unsigned long long)s.managed_pages);
+    kprintf("  Free               : %12s  (%llu pages)\n", c, (unsigned long long)s.free_pages);
+    kprintf("  In use             : %12s  (%llu pages)\n", d, (unsigned long long)s.used_pages);
+    kprintf("  PMM allocations    : %llu pages live, %llu peak, %llu failed\n",
+            (unsigned long long)s.alloc_pages, (unsigned long long)s.alloc_peak_pages,
+            (unsigned long long)s.alloc_failures);
+    kprintf("  Kernel heap        : %llu bytes handed out, %llu pages from the PMM\n",
+            (unsigned long long)s.heap_bytes, (unsigned long long)s.heap_chunk_pages);
+
+    kprintf("\n");
+    con_set_color(ZX_COLOR_ACCENT);
+    kprintf("Firmware memory map by type\n");
+    con_reset_color();
+    for (int i = 0; i < 16; i++) {
+        if (pages[i] == 0) {
+            continue;
+        }
+        char m[32];
+        fmt_mib(m, sizeof(m), pages[i] * PAGE_SIZE);
+        kprintf("  %-18s %8llu pages  %12s\n", pmm_type_name((uint32_t)i),
+                (unsigned long long)pages[i], m);
+    }
+    return 0;
+}
+
+static int cmd_poweroff(int argc, char **argv)
+{
+    (void)argc;
+    (void)argv;
+    kprintf("Powering off via ACPI S5...\n");
+    refresh_status();
+    power_off(kernel_boot_info());
+}
+
+static int cmd_reboot(int argc, char **argv)
+{
+    (void)argc;
+    (void)argv;
+    kprintf("Rebooting...\n");
+    timer_wait_ticks(5);
+    power_reboot();
+}
+
+static int cmd_uptime(int argc, char **argv)
+{
+    (void)argc;
+    (void)argv;
+    uint64_t ticks = timer_ticks();
+    uint64_t secs = ticks / TIMER_HZ;
+    uint64_t ms = (ticks % TIMER_HZ) * (1000u / TIMER_HZ);
+    uint64_t khz = timer_tsc_khz();
+    kprintf("Uptime : %02llu:%02llu:%02llu.%03llu  (%llu PIT ticks at %u Hz)\n",
+            (unsigned long long)(secs / 3600u), (unsigned long long)((secs / 60u) % 60u),
+            (unsigned long long)(secs % 60u), (unsigned long long)ms,
+            (unsigned long long)ticks, (unsigned)TIMER_HZ);
+    kprintf("TSC    : ~%llu.%03llu MHz\n",
+            (unsigned long long)(khz / 1000u), (unsigned long long)(khz % 1000u));
+    return 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* Self-tests                                                          */
+/* ------------------------------------------------------------------ */
+static int g_test_pass;
+static int g_test_fail;
+
+static void test_report(bool ok, const char *name, const char *detail)
+{
+    if (ok) {
+        g_test_pass++;
+    } else {
+        g_test_fail++;
+    }
+    con_set_color(ok ? ZX_COLOR_GREEN : ZX_COLOR_RED);
+    kprintf("  [ %s ] ", ok ? "PASS" : "FAIL");
+    con_reset_color();
+    kprintf("%-30s %s\n", name, detail ? detail : "");
+}
+
+static void test_strings(void)
+{
+    char a[32], b[32];
+    bool ok = true;
+    strcpy(a, "zenox");
+    if (strlen(a) != 5 || strcmp(a, "zenox") != 0 || strncmp(a, "zen", 3) != 0) ok = false;
+    if (strchr(a, 'n') != &a[2] || strchr(a, 'q') != NULL) ok = false;
+    memset(b, 'x', 10);
+    b[10] = '\0';
+    if (strlen(b) != 10 || b[0] != 'x' || b[9] != 'x') ok = false;
+    memcpy(b, "abcdef", 7);
+    if (memcmp(b, "abcdef", 7) != 0) ok = false;
+    memmove(b + 2, b, 4);
+    if (memcmp(b, "ababcd", 6) != 0) ok = false;
+    memmove(b, b + 2, 4);
+    if (memcmp(b, "abcdcd", 6) != 0) ok = false;
+    test_report(ok, "string routines", "memcpy/memmove/memset/strcmp/strchr");
+}
+
+static void test_framebuffer(void)
+{
+    const zx_framebuffer_t *fb = gfx_info();
+    char detail[64];
+    const char *fmt = fb->pixel_format == ZX_PIXEL_BGR ? "BGR" :
+                      fb->pixel_format == ZX_PIXEL_RGB ? "RGB" : "mask";
+    ksnprintf(detail, sizeof(detail), "%ux%u %s stride %u", fb->width, fb->height, fmt, fb->stride);
+    bool ok = fb->valid && fb->width >= 640 && fb->height >= 480 &&
+              fb->stride >= fb->width && fb->pixel_format <= ZX_PIXEL_MASK && fb->base != 0;
+    test_report(ok, "framebuffer geometry", detail);
+}
+
+static void test_pmm(void)
+{
+    mem_stats_t before, after;
+    pmm_stats(&before);
+    bool ok = true;
+    uint64_t p1 = pmm_alloc_pages(4);
+    uint64_t p2 = pmm_alloc_pages(1);
+    if (p1 == 0 || p2 == 0 || p1 == p2) {
+        ok = false;
+    }
+    if (ok) {
+        const uint8_t *z = (const uint8_t *)(uintptr_t)p1;
+        for (size_t i = 0; i < 4u * PAGE_SIZE; i++) {
+            if (z[i] != 0) {
+                ok = false;
+                break;
+            }
+        }
+        volatile uint64_t *w = (volatile uint64_t *)(uintptr_t)p1;
+        w[0] = 0x5A5A5A5A12345678ull;
+        w[(4u * PAGE_SIZE / 8u) - 1u] = 0xDEADBEEFCAFEBABEull;
+        if (w[0] != 0x5A5A5A5A12345678ull || w[(4u * PAGE_SIZE / 8u) - 1u] != 0xDEADBEEFCAFEBABEull) {
+            ok = false;
+        }
+        volatile uint8_t *q = (volatile uint8_t *)(uintptr_t)p2;
+        q[0] = 0xA5;
+        q[PAGE_SIZE - 1] = 0x5A;
+        if (q[0] != 0xA5 || q[PAGE_SIZE - 1] != 0x5A) {
+            ok = false;
+        }
+    }
+    if (p2) pmm_free_pages(p2, 1);
+    if (p1) pmm_free_pages(p1, 4);
+    pmm_stats(&after);
+    if (after.free_pages != before.free_pages || after.alloc_pages != before.alloc_pages) {
+        ok = false;
+    }
+    char detail[96];
+    ksnprintf(detail, sizeof(detail), "4+1 pages zeroed, R/W ok, freed (%llu free)",
+              (unsigned long long)after.free_pages);
+    test_report(ok, "physical page allocator", detail);
+}
+
+static void test_heap(void)
+{
+    uint8_t *a = (uint8_t *)kzalloc(200);
+    uint8_t *b = (uint8_t *)kmalloc(100);
+    bool ok = a != NULL && b != NULL && a != b;
+    if (ok) {
+        for (int i = 0; i < 200; i++) {
+            if (a[i] != 0) {
+                ok = false;
+                break;
+            }
+        }
+        memset(b, 0x3C, 100);
+        if (a[0] != 0 || a[199] != 0 || b[0] != 0x3C || b[99] != 0x3C) {
+            ok = false;
+        }
+    }
+    test_report(ok, "kernel heap", "kzalloc(200) + kmalloc(100) R/W ok");
+}
+
+static void test_idt(void)
+{
+    idtr_t idtr = { 0, 0 };
+    __asm__ volatile("sidt %0" : "=m"(idtr));
+    const uint8_t *idt = (const uint8_t *)(uintptr_t)idtr.base;
+    int present = 0;
+    for (int i = 0; i < 48; i++) {
+        const uint8_t *e = idt + i * 16;
+        uint16_t sel = 0;
+        memcpy(&sel, e + 2, 2);
+        uint8_t type_attr = e[5];
+        if ((type_attr & 0x80u) != 0u && (type_attr & 0x0Fu) == 0x0Eu && sel == 0x08u) {
+            present++;
+        }
+    }
+    char detail[64];
+    ksnprintf(detail, sizeof(detail), "%d/48 gates present, limit 0x%x", present, (unsigned)idtr.limit);
+    bool ok = idtr.limit == 256u * 16u - 1u && present == 48;
+    test_report(ok, "IDT (vectors 0..47)", detail);
+}
+
+static void test_timer(void)
+{
+    uint64_t t0 = timer_ticks();
+    timer_wait_ticks(5);
+    uint64_t t1 = timer_ticks();
+    uint64_t dt = t1 - t0;
+    char detail[96];
+    ksnprintf(detail, sizeof(detail), "%llu PIT ticks in a 50 ms window (%u Hz)",
+              (unsigned long long)dt, (unsigned)TIMER_HZ);
+    test_report(dt >= 5 && dt <= 10, "PIT timer + IRQ0", detail);
+}
+
+static void test_rtc(void)
+{
+    rtc_time_t t;
+    rtc_read(&t);
+    char detail[64];
+    ksnprintf(detail, sizeof(detail), "%04u-%02u-%02u %02u:%02u:%02u UTC",
+              (unsigned)t.year, (unsigned)t.month, (unsigned)t.day,
+              (unsigned)t.hour, (unsigned)t.minute, (unsigned)t.second);
+    bool ok = t.year >= 2024 && t.year <= 2100 && t.month >= 1 && t.month <= 12 &&
+              t.day >= 1 && t.day <= 31 && t.hour < 24 && t.minute < 60 && t.second < 60;
+    test_report(ok, "CMOS real-time clock", detail);
+}
+
+static void test_cpu(void)
+{
+    uint32_t r[4];
+    cpuid_leaf(0, 0, r);
+    char vendor[13];
+    memcpy(vendor + 0, &r[1], 4);
+    memcpy(vendor + 4, &r[3], 4);
+    memcpy(vendor + 8, &r[2], 4);
+    vendor[12] = '\0';
+    bool ok = strlen(vendor) == 12 && timer_tsc_khz() > 1000u;
+    char detail[96];
+    ksnprintf(detail, sizeof(detail), "%s, TSC ~%llu MHz", vendor,
+              (unsigned long long)(timer_tsc_khz() / 1000u));
+    test_report(ok, "CPUID + TSC calibration", detail);
+}
+
+static void test_io(void)
+{
+    uint8_t lsr = inb(0x3F8 + 5);
+    uint8_t kst = inb(0x64);
+    bool ok = lsr != 0xFF && kst != 0xFF;
+    test_report(ok, "COM1 UART + i8042 keyboard", ok ? "both controllers respond" : "controller missing");
+}
+
+static int cmd_selftest(int argc, char **argv)
+{
+    (void)argc;
+    (void)argv;
+    g_test_pass = 0;
+    g_test_fail = 0;
+
+    kprintf("\n");
+    con_set_color(ZX_COLOR_ACCENT);
+    kprintf("ZENOX kernel self-tests\n");
+    con_reset_color();
+
+    test_strings();
+    test_framebuffer();
+    test_pmm();
+    test_heap();
+    test_idt();
+    test_timer();
+    test_rtc();
+    test_cpu();
+    test_io();
+
+    kprintf("\n");
+    if (g_test_fail == 0) {
+        con_set_color(ZX_COLOR_GREEN);
+    } else {
+        con_set_color(ZX_COLOR_RED);
+    }
+    kprintf("SELFTEST COMPLETE: %d passed, %d failed\n", g_test_pass, g_test_fail);
+    con_reset_color();
+    refresh_status();
+    return g_test_fail;
+}
+
+/* ================================================================== */
+/* Line editor                                                         */
+/* ================================================================== */
+#define PROMPT_LEN   7 /* "zenox> " */
+#define HIST_MAX     8
+#define LINE_MAX     255
+#define ARG_MAX      16
+
+static char   g_line[LINE_MAX + 1];
+static size_t g_line_len;
+static size_t g_line_pos;
+static int    g_prompt_row;
+static int    g_serial_prev_len;
+
+static char g_hist[HIST_MAX][LINE_MAX + 1];
+static int  g_hist_count;
+static int  g_hist_browse;
+static char g_hist_scratch[LINE_MAX + 1];
+
+static size_t line_max_len(void)
+{
+    int cols = console_cols();
+    size_t max = (size_t)(cols - PROMPT_LEN - 2);
+    if (max > LINE_MAX) {
+        max = LINE_MAX;
+    }
+    return max;
+}
+
+static void print_prompt(void)
+{
+    con_set_color(ZX_COLOR_ACCENT);
+    con_write("zenox");
+    con_set_color(ZX_COLOR_TEXT);
+    con_write("> ");
+    g_prompt_row = console_cursor_row();
+    g_serial_prev_len = 0;
+}
+
+static void fb_redraw_line(void)
+{
+    con_move_cursor(g_prompt_row, PROMPT_LEN);
+    for (size_t i = 0; i < g_line_len; i++) {
+        con_fb_putc(g_line[i], ZX_COLOR_TEXT);
+    }
+    con_clear_eol();
+    con_move_cursor(g_prompt_row, (int)(PROMPT_LEN + g_line_pos));
+}
+
+static void serial_redraw_line(void)
+{
+    serial_write("\r");
+    serial_write("zenox> ");
+    serial_write(g_line);
+    for (int i = (int)g_line_len; i < g_serial_prev_len; i++) {
+        serial_putc(' ');
+    }
+    for (size_t i = g_line_pos; i < g_line_len; i++) {
+        serial_putc('\b');
+    }
+    g_serial_prev_len = (int)g_line_len;
+}
+
+static void history_add(const char *s)
+{
+    if (g_hist_count > 0 && strcmp(g_hist[g_hist_count - 1], s) == 0) {
+        return;
+    }
+    if (g_hist_count < HIST_MAX) {
+        strcpy(g_hist[g_hist_count++], s);
+    } else {
+        memmove(g_hist[0], g_hist[1], (HIST_MAX - 1) * sizeof(g_hist[0]));
+        strcpy(g_hist[HIST_MAX - 1], s);
+    }
+}
+
+static void history_load(int index)
+{
+    const char *src = index >= g_hist_count ? g_hist_scratch : g_hist[index];
+    size_t n = strlen(src);
+    size_t max = line_max_len();
+    if (n > max) {
+        n = max;
+    }
+    memcpy(g_line, src, n);
+    g_line_len = n;
+    g_line[n] = '\0';
+    g_line_pos = n;
+    fb_redraw_line();
+    serial_redraw_line();
+}
+
+static void history_nav(int dir)
+{
+    if (g_hist_count == 0) {
+        return;
+    }
+    if (dir < 0) {
+        if (g_hist_browse == g_hist_count) {
+            strcpy(g_hist_scratch, g_line);
+        }
+        if (g_hist_browse > 0) {
+            g_hist_browse--;
+            history_load(g_hist_browse);
+        }
+    } else if (g_hist_browse < g_hist_count) {
+        g_hist_browse++;
+        history_load(g_hist_browse);
+    }
+}
+
+static void line_insert(char c)
+{
+    if (g_line_len >= line_max_len()) {
+        return;
+    }
+    if (g_line_pos == g_line_len) {
+        g_line[g_line_len++] = c;
+        g_line_pos++;
+        g_line[g_line_len] = '\0';
+        con_fb_putc(c, ZX_COLOR_TEXT);
+        serial_putc(c);
+        g_serial_prev_len++;
+    } else {
+        memmove(&g_line[g_line_pos + 1], &g_line[g_line_pos], g_line_len - g_line_pos + 1);
+        g_line[g_line_pos] = c;
+        g_line_len++;
+        g_line_pos++;
+        fb_redraw_line();
+        serial_redraw_line();
+    }
+}
+
+static void line_backspace(void)
+{
+    if (g_line_pos == 0) {
+        return;
+    }
+    bool at_end = (g_line_pos == g_line_len);
+    memmove(&g_line[g_line_pos - 1], &g_line[g_line_pos], g_line_len - g_line_pos + 1);
+    g_line_len--;
+    g_line_pos--;
+    fb_redraw_line();
+    if (at_end) {
+        if (g_serial_prev_len > 0) {
+            serial_write("\b \b");
+            g_serial_prev_len--;
+        }
+    } else {
+        serial_redraw_line();
+    }
+}
+
+static void line_delete(void)
+{
+    if (g_line_pos >= g_line_len) {
+        return;
+    }
+    memmove(&g_line[g_line_pos], &g_line[g_line_pos + 1], g_line_len - g_line_pos);
+    g_line_len--;
+    fb_redraw_line();
+    serial_redraw_line();
+}
+
+static void line_move_pos(size_t new_pos)
+{
+    g_line_pos = new_pos;
+    con_move_cursor(g_prompt_row, (int)(PROMPT_LEN + g_line_pos));
+}
+
+static void line_kill_to_end(void)
+{
+    g_line_len = g_line_pos;
+    g_line[g_line_len] = '\0';
+    fb_redraw_line();
+    serial_redraw_line();
+}
+
+static void line_clear(void)
+{
+    g_line_len = 0;
+    g_line_pos = 0;
+    g_line[0] = '\0';
+    fb_redraw_line();
+    serial_redraw_line();
+}
+
+static void line_ctrl_c(void)
+{
+    con_write("^C\n");
+    g_serial_prev_len = 0;
+    g_line_len = 0;
+    g_line_pos = 0;
+    g_line[0] = '\0';
+    print_prompt();
+}
+
+static void line_ctrl_l(void)
+{
+    serial_write("\r\n");
+    console_clear();
+    refresh_status();
+    print_prompt();
+    fb_redraw_line();
+    serial_redraw_line();
+}
+
+static void tab_complete(void)
+{
+    if (g_line_pos != g_line_len) {
+        return;
+    }
+    for (size_t i = 0; i < g_line_len; i++) {
+        if (g_line[i] == ' ') {
+            return;
+        }
+    }
+
+    const char *matches[32];
+    int count = 0;
+    for (size_t i = 0; i < CMD_COUNT && count < 32; i++) {
+        if (g_line_len == 0) {
+            matches[count++] = g_cmds[i].name;
+        } else if (strncmp(g_cmds[i].name, g_line, g_line_len) == 0) {
+            matches[count++] = g_cmds[i].name;
+        } else if (g_cmds[i].alias && strncmp(g_cmds[i].alias, g_line, g_line_len) == 0) {
+            matches[count++] = g_cmds[i].alias;
+        }
+    }
+    if (count == 0) {
+        return;
+    }
+    if (count == 1) {
+        const char *s = matches[0];
+        for (size_t i = g_line_len; s[i]; i++) {
+            line_insert(s[i]);
+        }
+        return;
+    }
+
+    size_t lcp = strlen(matches[0]);
+    for (int k = 1; k < count; k++) {
+        size_t j = 0;
+        while (j < lcp && matches[k][j] && matches[k][j] == matches[0][j]) {
+            j++;
+        }
+        lcp = j;
+    }
+    if (lcp > g_line_len) {
+        for (size_t i = g_line_len; i < lcp; i++) {
+            line_insert(matches[0][i]);
+        }
+        return;
+    }
+
+    /* Ambiguous: list the candidates on a fresh line and redraw the prompt. */
+    con_putc('\n');
+    for (int k = 0; k < count; k++) {
+        con_set_color(ZX_COLOR_ACCENT);
+        con_write(matches[k]);
+        con_reset_color();
+        con_write(k + 1 == count ? "\n" : "  ");
+    }
+    print_prompt();
+    fb_redraw_line();
+    serial_redraw_line();
+}
+
+/* ================================================================== */
+/* Command execution                                                   */
+/* ================================================================== */
+static int tokenize(char *s, char *argv[], int max_args)
+{
+    int argc = 0;
+    char *p = s;
+    while (*p) {
+        while (*p == ' ' || *p == '\t') {
+            p++;
+        }
+        if (*p == '\0') {
+            break;
+        }
+        if (argc >= max_args) {
+            break;
+        }
+        if (*p == '"') {
+            p++;
+            argv[argc++] = p;
+            while (*p && *p != '"') {
+                p++;
+            }
+            if (*p == '"') {
+                *p++ = '\0';
+            }
+        } else {
+            argv[argc++] = p;
+            while (*p && *p != ' ' && *p != '\t') {
+                p++;
+            }
+            if (*p) {
+                *p++ = '\0';
+            }
+        }
+    }
+    return argc;
+}
+
+static void execute_line(void)
+{
+    g_line[g_line_len] = '\0';
+    con_putc('\n');
+    g_serial_prev_len = 0;
+    g_hist_browse = g_hist_count;
+
+    char copy[LINE_MAX + 1];
+    strcpy(copy, g_line);
+    char *argv[ARG_MAX];
+    int argc = tokenize(g_line, argv, ARG_MAX);
+    if (argc == 0) {
+        return;
+    }
+    history_add(copy);
+
+    const cmd_t *cmd = find_cmd(argv[0]);
+    if (!cmd) {
+        con_set_color(ZX_COLOR_RED);
+        kprintf("Unknown command '%s'. ", argv[0]);
+        con_reset_color();
+        kprintf("Type 'help' to see the available commands.\n");
+        return;
+    }
+    (void)cmd->fn(argc, argv);
+    refresh_status();
+}
+
+static int next_event(void)
+{
+    int ev = keyboard_get_event();
+    if (ev != KEY_NONE) {
+        return ev;
+    }
+    return serial_get_event();
+}
+
+void shell_run(void)
+{
+    uint64_t last_sec = ~(uint64_t)0;
+
+    kprintf("Welcome to ");
+    con_set_color(ZX_COLOR_ACCENT);
+    kprintf("%s v%s \"%s\"", ZENOX_NAME, ZENOX_VERSION, ZENOX_CODENAME);
+    con_reset_color();
+    kprintf("!\n");
+    kprintf("Type 'help' to list commands, 'about' for system details, or 'selftest' to verify the kernel.\n\n");
+
+    for (;;) {
+        g_line_len = 0;
+        g_line_pos = 0;
+        g_line[0] = '\0';
+        g_hist_browse = g_hist_count;
+        print_prompt();
+
+        for (;;) {
+            int ev = next_event();
+            if (ev == KEY_NONE) {
+                uint64_t sec = timer_seconds();
+                if (sec != last_sec) {
+                    last_sec = sec;
+                    refresh_status();
+                }
+                cpu_hlt();
+                continue;
+            }
+            if (ev == '\n') {
+                execute_line();
+                break;
+            }
+            if (ev == '\t') {
+                tab_complete();
+            } else if (ev == '\b') {
+                line_backspace();
+            } else if (ev == KEY_DELETE) {
+                line_delete();
+            } else if (ev == KEY_LEFT) {
+                if (g_line_pos > 0) line_move_pos(g_line_pos - 1);
+            } else if (ev == KEY_RIGHT) {
+                if (g_line_pos < g_line_len) line_move_pos(g_line_pos + 1);
+            } else if (ev == KEY_HOME) {
+                line_move_pos(0);
+            } else if (ev == KEY_END) {
+                line_move_pos(g_line_len);
+            } else if (ev == KEY_UP) {
+                history_nav(-1);
+            } else if (ev == KEY_DOWN) {
+                history_nav(1);
+            } else if (ev == 0x03) { /* Ctrl+C */
+                line_ctrl_c();
+            } else if (ev == 0x0C) { /* Ctrl+L */
+                line_ctrl_l();
+            } else if (ev == 0x01) { /* Ctrl+A */
+                line_move_pos(0);
+            } else if (ev == 0x05) { /* Ctrl+E */
+                line_move_pos(g_line_len);
+            } else if (ev == 0x15) { /* Ctrl+U */
+                line_clear();
+            } else if (ev == 0x0B) { /* Ctrl+K */
+                line_kill_to_end();
+            } else if (ev >= 0x20 && ev < 0x7F) {
+                line_insert((char)ev);
+            }
+        }
+    }
+}

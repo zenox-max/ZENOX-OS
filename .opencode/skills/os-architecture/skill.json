@@ -1,0 +1,35 @@
+{
+  "id": "os-architecture",
+  "name": "ZenoxOS Architecture",
+  "version": "1.0.0",
+  "description": "System-level design view of ZenoxOS: boot flow, privilege model, memory model, I/O paths and subsystem boundaries.",
+  "project": "ZenoxOS",
+  "category": "operating-system-design",
+  "architecture": "x86_64",
+  "boot_protocol": "UEFI",
+  "languages": ["C", "Assembly"],
+  "responsibilities": [
+    "Define subsystem boundaries",
+    "Document boot and initialization order",
+    "Capture cross-cutting design invariants",
+    "Guide placement of new code",
+    "Coordinate changes across skills"
+  ],
+  "integrations": [
+    "uefi-boot-development",
+    "kernel-development",
+    "memory-management",
+    "interrupt-management",
+    "device-driver-development",
+    "x86-64-assembly"
+  ],
+  "testing": {
+    "environment": "QEMU",
+    "required": true
+  },
+  "safety": {
+    "protect_existing_code": true,
+    "require_verification": true,
+    "avoid_unverified_implementations": true
+  }
+}

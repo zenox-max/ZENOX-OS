@@ -75,6 +75,25 @@ Writes to a read-only device return `BLOCK_EROFS`. Validation happens in the
 block layer *and* the driver re-checks the LBA range before building DMA
 descriptors (defence in depth).
 
+## Flush and durability (M5 stage 4.1)
+
+- `block_supports_flush(dev)` is true only when the backend negotiated the
+  capability **and** installed a flush callback. It is never inferred.
+- `block_flush(dev)` returns `BLOCK_OK` only after the backend completed a
+  real flush; `BLOCK_ENOTSUP` when the device cannot flush; otherwise the
+  backend error (`BLOCK_EIO`, `BLOCK_ETIMEDOUT`, `BLOCK_ENODEV`).
+- Each device tracks `flush_count` and `last_was_flush`; `block_flushes()`
+  aggregates them for diagnostics (`block` command).
+- A flush is an ordering barrier for data already submitted to the device. It
+  is **not** a transaction: it cannot make a multi-sector metadata update
+  atomic.
+
+virtio-blk negotiates `VIRTIO_BLK_F_FLUSH` only when the device offers it, and
+then serves flushes as `VIRTIO_BLK_T_FLUSH` requests (header + status, no data
+descriptor) with the same timeout, used-ring and EOI handling as I/O requests.
+A device that does not offer the feature is reported as non-flushable, and the
+filesystem falls back to its documented weaker guarantee.
+
 ## Error model
 
 | Code | Meaning |

@@ -125,6 +125,12 @@ static int view_write(block_device_t *dev, uint64_t lba, uint32_t count, void *b
     return block_write(v->parent, v->start + lba, count, buffer);
 }
 
+static int view_flush(block_device_t *dev)
+{
+    partition_view_t *v = (partition_view_t *)dev->private_data;
+    return block_flush(v->parent);
+}
+
 static void part_bind(partition_t *part, block_device_t *parent, const part_desc_t *d,
                       uint32_t index)
 {
@@ -155,6 +161,8 @@ void partition_view_init(partition_t *part, block_device_t *parent,
     part->dev.read_only = parent->read_only;
     part->dev.read = view_read;
     part->dev.write = view_write;
+    part->dev.flush = view_flush;
+    part->dev.supports_flush = parent->supports_flush;
     part->dev.private_data = &part->view;
 }
 

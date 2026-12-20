@@ -565,10 +565,11 @@ static int cmd_block(int argc, char **argv)
     }
     for (uint32_t i = 0; i < block_count(); i++) {
         block_device_t *dev = block_get(i);
-        kprintf("  %-6s %llu sectors of %u bytes (%llu MiB)%s\n", dev->name,
+        kprintf("  %-6s %llu sectors of %u bytes (%llu MiB)%s%s\n", dev->name,
                 (unsigned long long)dev->sector_count, (unsigned)dev->sector_size,
                 (unsigned long long)(dev->sector_count * dev->sector_size >> 20),
-                dev->read_only ? "  read-only" : "");
+                dev->read_only ? "  read-only" : "",
+                block_supports_flush(dev) ? "  flush" : "  no-flush");
     }
     kprintf("  virtio-blk : %u device(s), queue %u, features 0x%llx, timeouts %llu\n",
             (unsigned)virtio_blk_count(), (unsigned)virtio_blk_queue_size(0),
@@ -577,6 +578,8 @@ static int cmd_block(int argc, char **argv)
     kprintf("  I/O        : %llu requests, %llu bytes, %llu device errors, %llu rejected\n",
             (unsigned long long)block_requests(), (unsigned long long)block_bytes(),
             (unsigned long long)block_errors(), (unsigned long long)block_rejected());
+    kprintf("  durability : %llu completed flush request(s)\n",
+            (unsigned long long)block_flushes());
     return 0;
 }
 
@@ -3104,6 +3107,94 @@ static void test_file_lifecycle(void)
     }
     test_report(fails == 0, "file lifecycle + ENOSPC + fd limits", detail);
 }
+static int mock_flush_ok(block_device_t *dev)
+{
+    (void)dev;
+    return BLOCK_OK;
+}
+
+static int mock_flush_fail(block_device_t *dev)
+{
+    (void)dev;
+    return BLOCK_EIO;
+}
+
+static void test_flush(void)
+{
+    unsigned fails = 0;
+    block_device_t *raw = block_get(0);
+    if (!raw || !block_supports_flush(raw)) fails |= 1u << 0;
+
+    if (block_flush(raw) != BLOCK_OK) fails |= 1u << 1;
+
+    /* Unsupported device contract. */
+    block_device_t fake;
+    memset(&fake, 0, sizeof(fake));
+    if (block_flush(&fake) != BLOCK_ENOTSUP) fails |= 1u << 2;
+    fake.flush = mock_flush_ok;
+    fake.supports_flush = false;
+    if (block_flush(&fake) != BLOCK_ENOTSUP) fails |= 1u << 2;
+
+    /* Backend error propagation. */
+    fake.supports_flush = true;
+    if (block_flush(&fake) != BLOCK_OK) fails |= 1u << 3;
+    fake.flush = mock_flush_fail;
+    if (block_flush(&fake) != BLOCK_EIO) fails |= 1u << 3;
+
+    /* Injected completion error on the real virtio device. */
+    virtio_blk_test_flush_error(0, true);
+    if (block_flush(raw) != BLOCK_EIO) fails |= 1u << 4;
+    virtio_blk_test_flush_error(0, false);
+    if (block_flush(raw) != BLOCK_OK) fails |= 1u << 4;
+
+    /* FAT ordering: create+write and truncate each end with a flush. */
+    partition_table_t gpt;
+    if (partition_scan(block_get(1), &gpt) != PART_OK) {
+        fails |= 1u << 5;
+    } else {
+        if (vfs_mount_count() == 0) {
+            if (vfs_mount(&gpt.parts[1].dev, "/", "fat") != VFS_OK) fails |= 1u << 5;
+        }
+        block_device_t *fsdev = &gpt.parts[1].dev;
+        vfs_file_t *f = NULL;
+        uint64_t before = fsdev->flush_count;
+        if (vfs_open_flags("/ORDER.TXT", VFS_O_RDWR | VFS_O_CREAT | VFS_O_TRUNC, &f) != VFS_OK) {
+            fails |= 1u << 5;
+        } else {
+            size_t wrote = 0;
+            if (vfs_write(f, "ordered", 7, &wrote) != VFS_OK) fails |= 1u << 5;
+            vfs_close(f);
+            if (fsdev->flush_count <= before) fails |= 1u << 6;
+            if (!fsdev->last_was_flush) fails |= 1u << 6;
+        }
+
+        before = fsdev->flush_count;
+        if (vfs_open_flags("/ORDER.TXT", VFS_O_WRONLY | VFS_O_TRUNC, &f) != VFS_OK) {
+            fails |= 1u << 7;
+        } else {
+            vfs_close(f);
+            if (fsdev->flush_count <= before) fails |= 1u << 7;
+            if (!fsdev->last_was_flush) fails |= 1u << 7;
+        }
+    }
+
+    /* Timeout injection resets and disables the device, so it runs last. */
+    virtio_blk_test_flush_timeout(0, true);
+    int rc = block_flush(raw);
+    virtio_blk_test_flush_timeout(0, false);
+    if (rc != BLOCK_ETIMEDOUT) fails |= 1u << 8;
+    if (virtio_blk_present(0)) fails |= 1u << 8;
+    if (block_flush(raw) == BLOCK_OK) fails |= 1u << 8;
+
+    char detail[180];
+    if (fails == 0) {
+        ksnprintf(detail, sizeof(detail),
+                  "FLUSH negotiated, real flush ok, unsupported rejected, backend + injected errors propagated, FAT ordering flushed, timeout handled");
+    } else {
+        ksnprintf(detail, sizeof(detail), "failure bitmask 0x%x", fails);
+    }
+    test_report(fails == 0, "block flush + write ordering", detail);
+}
 static int cmd_selftest(int argc, char **argv)
 {
     (void)argc;
@@ -3150,6 +3241,7 @@ static int cmd_selftest(int argc, char **argv)
     test_fs();
     test_file_io();
     test_file_lifecycle();
+    test_flush();
 
     int cpp_failures = cpp_selftest();
     char cpp_detail[64];

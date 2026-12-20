@@ -932,6 +932,18 @@ static int fat_free_chain(fat_fs_t *fs, uint32_t start)
     return VFS_OK;
 }
 
+/* Write-back barrier. BLOCK_ENOTSUP means the backend cannot flush: the
+ * operation still succeeds with the weaker durability guarantee documented in
+ * docs/fat-filesystem.md. A real error fails the operation. */
+static int fat_sync(fat_fs_t *fs)
+{
+    int rc = block_flush(fs->dev);
+    if (rc == BLOCK_OK || rc == BLOCK_ENOTSUP) {
+        return VFS_OK;
+    }
+    return VFS_EIO;
+}
+
 static int fat_update_dirent(fat_fs_t *fs, fat_node_t *n)
 {
     if (n->dirent_sector == 0 && n->dirent_offset == 0) {
@@ -1069,10 +1081,18 @@ static int fat_write(vfs_superblock_t *sb, vfs_inode_t *inode, uint64_t pos,
         *done += chunk;
     }
 
+    /* Ordering: allocated FAT entries and file data must reach the device
+     * before the directory entry that exposes them. */
+    if (fat_sync(fs) != VFS_OK) {
+        return VFS_EIO;
+    }
     if (end > n->size) {
         n->size = end;
         inode->size = end;
         if (fat_update_dirent(fs, n) != VFS_OK) {
+            return VFS_EIO;
+        }
+        if (fat_sync(fs) != VFS_OK) {
             return VFS_EIO;
         }
     }
@@ -1086,15 +1106,25 @@ static int fat_truncate(vfs_superblock_t *sb, vfs_inode_t *inode, uint64_t size)
     if (n == NULL || size != 0) {
         return VFS_EINVAL; /* only truncate-to-zero is supported */
     }
-    if (n->first_cluster >= 2) {
-        if (fat_free_chain(fs, n->first_cluster) != VFS_OK) {
-            return VFS_EIO;
-        }
-    }
+    const uint32_t old_cluster = n->first_cluster;
     n->first_cluster = 0;
     n->size = 0;
     inode->size = 0;
-    return fat_update_dirent(fs, n);
+    /* Ordering: the entry must stop referencing the chain before the chain
+     * can be reallocated. */
+    int rc = fat_update_dirent(fs, n);
+    if (rc != VFS_OK) {
+        return rc;
+    }
+    if (fat_sync(fs) != VFS_OK) {
+        return VFS_EIO;
+    }
+    if (old_cluster >= 2) {
+        if (fat_free_chain(fs, old_cluster) != VFS_OK) {
+            return VFS_EIO;
+        }
+    }
+    return fat_sync(fs);
 }
 
 static int fat_find_free_slot(fat_fs_t *fs, uint32_t dir_cluster,
@@ -1215,6 +1245,9 @@ static int fat_create(vfs_superblock_t *sb, vfs_inode_t *dir, const char *name,
     memset(e + 12, 0, 20);
     if (block_write(fs->dev, sector, 1, g_sector) != BLOCK_OK) {
         return VFS_EIO;
+    }
+    if (fat_sync(fs) != VFS_OK) {
+        return VFS_EIO; /* the entry exists but is not durable: report it */
     }
 
     vfs_inode_t *inode = make_inode(fs, sb, 0, false, 0, FAT_ATTR_ARCHIVE, sector, off);

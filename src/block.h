@@ -18,10 +18,12 @@ extern "C" {
 #define BLOCK_ETIMEDOUT (-3)
 #define BLOCK_ENODEV   (-4)
 #define BLOCK_EROFS    (-5)
+#define BLOCK_ENOTSUP  (-6)
 
 struct block_device;
 
 typedef int (*block_rw_fn)(struct block_device *dev, uint64_t lba, uint32_t count, void *buffer);
+typedef int (*block_flush_fn)(struct block_device *dev);
 
 typedef struct block_device {
     uint32_t id;
@@ -31,6 +33,10 @@ typedef struct block_device {
     bool     read_only;
     block_rw_fn read;
     block_rw_fn write;
+    block_flush_fn flush;   /* NULL when the backend cannot flush */
+    bool     supports_flush;
+    uint64_t flush_count;
+    bool     last_was_flush;
     void    *private_data;
 } block_device_t;
 
@@ -54,6 +60,12 @@ int  block_validate(const block_device_t *dev, uint64_t lba, uint32_t count,
 int  block_read(block_device_t *dev, uint64_t lba, uint32_t count, void *buffer);
 int  block_write(block_device_t *dev, uint64_t lba, uint32_t count, const void *buffer);
 int  block_submit(block_request_t *req);
+/* Writes back the device's cached data. Returns BLOCK_OK, BLOCK_ENOTSUP when
+ * the backend has no flush support, or the backend error (BLOCK_EIO,
+ * BLOCK_ETIMEDOUT, BLOCK_ENODEV). */
+int  block_flush(block_device_t *dev);
+bool block_supports_flush(const block_device_t *dev);
+uint64_t block_flushes(void);
 
 const char *block_error_name(int status);
 uint64_t    block_requests(void);

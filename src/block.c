@@ -13,6 +13,7 @@ static uint64_t g_requests;
 static uint64_t g_bytes;
 static uint64_t g_errors;
 static uint64_t g_rejected;
+static uint64_t g_flushes;
 
 void block_init(void)
 {
@@ -22,6 +23,7 @@ void block_init(void)
     g_bytes = 0;
     g_errors = 0;
     g_rejected = 0;
+    g_flushes = 0;
 }
 
 int block_register(block_device_t *dev)
@@ -77,6 +79,9 @@ static void account(int status, uint32_t count, const block_device_t *dev)
 
 int block_read(block_device_t *dev, uint64_t lba, uint32_t count, void *buffer)
 {
+    if (dev) {
+        dev->last_was_flush = false;
+    }
     int status = block_validate(dev, lba, count, buffer, false);
     if (status != BLOCK_OK) {
         g_rejected++;
@@ -91,6 +96,9 @@ int block_write(block_device_t *dev, uint64_t lba, uint32_t count, const void *b
 {
     if (dev != NULL && dev->write == NULL) {
         return BLOCK_EROFS;
+    }
+    if (dev != NULL) {
+        dev->last_was_flush = false;
     }
     int status = block_validate(dev, lba, count, buffer, true);
     if (status != BLOCK_OK) {
@@ -112,6 +120,36 @@ int block_submit(block_request_t *req)
     return req->status;
 }
 
+int block_flush(block_device_t *dev)
+{
+    if (dev == NULL) {
+        return BLOCK_ENODEV;
+    }
+    if (dev->flush == NULL || !dev->supports_flush) {
+        return BLOCK_ENOTSUP; /* never pretend a flush succeeded */
+    }
+    int status = dev->flush(dev);
+    if (status == BLOCK_OK) {
+        dev->flush_count++;
+        dev->last_was_flush = true;
+        g_flushes++;
+    } else {
+        g_errors++;
+        dev->last_was_flush = false;
+    }
+    return status;
+}
+
+bool block_supports_flush(const block_device_t *dev)
+{
+    return dev != NULL && dev->flush != NULL && dev->supports_flush;
+}
+
+uint64_t block_flushes(void)
+{
+    return g_flushes;
+}
+
 const char *block_error_name(int status)
 {
     switch (status) {
@@ -121,6 +159,7 @@ const char *block_error_name(int status)
     case BLOCK_ETIMEDOUT: return "timeout";
     case BLOCK_ENODEV:    return "no device";
     case BLOCK_EROFS:     return "read-only";
+    case BLOCK_ENOTSUP:   return "operation not supported";
     default:              return "unknown";
     }
 }

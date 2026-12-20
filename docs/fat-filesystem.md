@@ -122,14 +122,32 @@ Implemented for FAT12/16/32:
 Not supported: long-name creation, directory creation/extension, unlink,
 rename, arbitrary truncate, sparse files, file timestamps.
 
+### Write ordering and flush (M5 stage 4.1)
+
+When the block device supports flush, every mutating operation is ordered:
+
+| Operation | Order |
+|---|---|
+| create | directory entry written -> flush |
+| write / extend | FAT chain and data written -> **flush** -> directory entry (cluster/size) -> flush |
+| truncate | directory entry cleared -> **flush** -> chain released -> flush |
+
+The directory entry is therefore never durable before the data or FAT entries
+it references, and released clusters are never freed while an entry can still
+point at them.
+
+If the backend cannot flush (`BLOCK_ENOTSUP`), the operation still succeeds but
+the guarantee is weaker: the writes are submitted in this order, yet the host
+or device may persist them out of order. `block` reports per-device flush
+support, and the `init` persistence test relies on a clean shutdown.
+
 ### Crash consistency
 
-There is no journal and the virtio driver has no flush/barrier support. The
-metadata order is: allocate and link clusters, write data, then update the
-directory entry (size/first cluster). An interruption can therefore leave
-allocated-but-unreferenced clusters (a leak) or a size smaller than the data
-written - never a directory entry pointing at unwritten data. Power-loss
-recovery is not guaranteed.
+There is no journal, and a flush is a barrier, not a transaction. An
+interruption can still leave allocated-but-unreferenced clusters (a leak) or a
+partially updated directory entry. The ordering above removes the worst case
+(an entry pointing at unwritten data). Power-loss recovery is not guaranteed
+and is not claimed.
 
 ### Persistence methodology
 

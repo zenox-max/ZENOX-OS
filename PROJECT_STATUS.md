@@ -18,7 +18,7 @@ Last updated: 2026-12-20
 - **M2 - paging and memory protection**: complete.
 - **M3 - platform and interrupt-controller modernization**: complete.
 - **M4 - execution model**: **complete** (kernel threads, preemptive scheduler, processes and address spaces, syscalls and privilege infrastructure, ELF loading and ring-3 user mode, Stage 6 verification).
-- **M5 - storage**: **Stage 3 complete** (block layer + virtio-blk, partitions, VFS, FAT12/16/32 read/write, file descriptors, file syscalls, init process and same-image reboot persistence); later stages awaiting authorization.
+- **M5 - storage**: **Stage 4.1 complete** (flush durability and FAT write ordering); **Stage 3 complete** (block layer + virtio-blk, partitions, VFS, FAT12/16/32 read/write, file descriptors, file syscalls, init process and same-image reboot persistence); later stages awaiting authorization.
 
 ## M3 summary
 
@@ -131,26 +131,44 @@ Last updated: 2026-12-20
   prepared GPT image creates the payload and powers off cleanly; boot 2 on the
   exact same file verifies it byte for byte.
 
+## M5 Stage 4.1 summary
+
+- **virtio-blk**: `VIRTIO_BLK_F_FLUSH` is negotiated only when offered;
+  flush requests (`VIRTIO_BLK_T_FLUSH`) use the existing descriptor, used-ring,
+  timeout and EOI machinery. Capability is advertised to upper layers only
+  after successful negotiation.
+- **Block layer**: `block_flush()` with explicit `BLOCK_ENOTSUP` for devices
+  without support, error propagation, per-device flush accounting and
+  `block_supports_flush()`.
+- **FAT ordering**: create -> flush; data/FAT -> flush -> directory entry ->
+  flush; truncate clears the entry, flushes, then releases the chain and
+  flushes. Unsupported flush falls back to the documented weaker guarantee.
+- **Tests**: real flush, unsupported-device contract, backend error
+  propagation, injected virtio completion error, FAT ordering (flush count and
+  last-request-is-flush), and an injected flush timeout that resets and
+  disables the device (run last by design).
+- `tools/test_persistence.py` passes again on the same disk image.
+
 ## Build status
 
 - `.\build.ps1` - **passing**. Produces
-  `build/esp/EFI/BOOT/BOOTX64.EFI` (179,712 bytes, PE32+, EFI application,
+  `build/esp/EFI/BOOT/BOOTX64.EFI` (181,248 bytes, PE32+, EFI application,
   entry `efi_entry`), `build/user/hello.elf` (13,040 bytes),
-  `build/user/init.elf` (9,112 bytes) and `build/zenox.iso` (8,622,080 bytes).
+  `build/user/init.elf` (9,112 bytes) and `build/zenox.iso` (8,624,128 bytes).
 - Toolchain: Clang 23.1.7, NASM 3.02, lld-link 23.1.7, QEMU 11.2.0, Python 3.15.
 
 ## Test results (verified)
 
 | Configuration | Result |
 |---|---|
-| ESP, 256 MiB | **22/22 boot checks**, 35/35 self-tests |
-| ISO, 256 MiB | **22/22 boot checks**, 35/35 self-tests |
-| ESP, 2048 MiB | **22/22 boot checks**, 35/35 self-tests |
-| ESP, 5120 MiB (RAM above 4 GiB) | **22/22 boot checks**, 35/35 self-tests |
-| ESP, `-smp 2` | **22/22 boot checks**, 35/35 self-tests |
-| ESP, `-cpu max` | **22/22 boot checks**, 35/35 self-tests |
+| ESP, 256 MiB | **22/22 boot checks**, 36/36 self-tests |
+| ISO, 256 MiB | **22/22 boot checks**, 36/36 self-tests |
+| ESP, 2048 MiB | **22/22 boot checks**, 36/36 self-tests |
+| ESP, 5120 MiB (RAM above 4 GiB) | **22/22 boot checks**, 36/36 self-tests |
+| ESP, `-smp 2` | **22/22 boot checks**, 36/36 self-tests |
+| ESP, `-cpu max` | **22/22 boot checks**, 36/36 self-tests |
 
-The 35 kernel self-test suites include strings, framebuffer, PMM, heap
+The 36 kernel self-test suites include strings, framebuffer, PMM, heap
 (slab/large/aligned/free/reuse/double-free), IDT (256 gates), timer rate
 accuracy (APIC vs PIT), RTC, CPUID/TSC, COM1/i8042, paging, protection and
 fault recovery, ACPI, APIC + vector registry, SMP topology, kernel threads,
@@ -159,8 +177,8 @@ isolation, TSS + IST privilege infrastructure, system calls + user pointers,
 ELF64 loader + validation, ring-3 user mode + process lifecycle, simultaneous
 user processes, syscall fuzzing, privilege/return-context validation, process
 lifecycle stress, concurrency soak, block storage + virtio-blk, partition tables (GPT/MBR), VFS + FAT12/16/32,
-file descriptors + file syscalls, file lifecycle + ENOSPC + fd limits, and the
-C++ runtime.
+file descriptors + file syscalls, file lifecycle + ENOSPC + fd limits, block flush +
+write ordering, and the C++ runtime.
 
 ## Verified limitations
 

@@ -42,6 +42,8 @@
 
 #define VIRTIO_BLK_T_IN          0
 #define VIRTIO_BLK_T_OUT         1
+#define VIRTIO_BLK_T_FLUSH       4
+#define VIRTIO_BLK_F_FLUSH       9
 
 #define VIRTIO_BLK_MAX_QUEUE     256
 #define VIRTIO_BLK_TIMEOUT_TICKS 200 /* 2 s at 100 Hz */
@@ -96,6 +98,7 @@ typedef struct {
     uint32_t requests;
     uint32_t errors;
     uint32_t timeouts;
+    bool     flush_ok;
     const char *error;
     mutex_t  lock;
     block_device_t block;
@@ -103,6 +106,10 @@ typedef struct {
 
 static virtio_blk_t g_devs[VIRTIO_BLK_MAX];
 static uint32_t g_dev_count;
+
+/* Test-only fault injection for the flush completion path. */
+static bool g_test_flush_error;
+static bool g_test_flush_timeout;
 
 /* ---------------------------------------------------------------- */
 /* MMIO helpers (little-endian x86)                                  */
@@ -188,15 +195,19 @@ static int virtio_blk_request(block_device_t *bdev, uint64_t lba, uint32_t count
     if (d == NULL || !d->present) {
         return BLOCK_ENODEV;
     }
-    if (count == 0 || count > BLOCK_MAX_SECTORS) {
-        return BLOCK_EINVAL;
-    }
-    const uint64_t bytes = (uint64_t)count * 512u;
-    if (lba >= d->capacity || lba + count > d->capacity) {
-        return BLOCK_EINVAL;
-    }
-    if (!kernel_buffer_ok((uint64_t)(uintptr_t)buffer, bytes)) {
-        return BLOCK_EINVAL;
+    const bool is_flush = type == VIRTIO_BLK_T_FLUSH;
+    uint64_t bytes = 0;
+    if (!is_flush) {
+        if (count == 0 || count > BLOCK_MAX_SECTORS) {
+            return BLOCK_EINVAL;
+        }
+        bytes = (uint64_t)count * 512u;
+        if (lba >= d->capacity || lba + count > d->capacity) {
+            return BLOCK_EINVAL;
+        }
+        if (!kernel_buffer_ok((uint64_t)(uintptr_t)buffer, bytes)) {
+            return BLOCK_EINVAL;
+        }
     }
 
     const bool locked = sched_started();
@@ -216,21 +227,31 @@ static int virtio_blk_request(block_device_t *bdev, uint64_t lba, uint32_t count
     desc[0].len = sizeof(virtio_blk_hdr_t);
     desc[0].flags = VIRTQ_DESC_F_NEXT;
     desc[0].next = 1;
-    desc[1].addr = (uint64_t)(uintptr_t)buffer;
-    desc[1].len = (uint32_t)bytes;
-    desc[1].flags = (uint16_t)(VIRTQ_DESC_F_NEXT | (type == VIRTIO_BLK_T_IN ? VIRTQ_DESC_F_WRITE : 0));
-    desc[1].next = 2;
-    desc[2].addr = d->req_phys + sizeof(virtio_blk_hdr_t);
-    desc[2].len = 1;
-    desc[2].flags = VIRTQ_DESC_F_WRITE;
-    desc[2].next = 0;
+    if (is_flush) {
+        /* Flush carries no data: header -> status. */
+        desc[1].addr = d->req_phys + sizeof(virtio_blk_hdr_t);
+        desc[1].len = 1;
+        desc[1].flags = VIRTQ_DESC_F_WRITE;
+        desc[1].next = 0;
+    } else {
+        desc[1].addr = (uint64_t)(uintptr_t)buffer;
+        desc[1].len = (uint32_t)bytes;
+        desc[1].flags = (uint16_t)(VIRTQ_DESC_F_NEXT | (type == VIRTIO_BLK_T_IN ? VIRTQ_DESC_F_WRITE : 0));
+        desc[1].next = 2;
+        desc[2].addr = d->req_phys + sizeof(virtio_blk_hdr_t);
+        desc[2].len = 1;
+        desc[2].flags = VIRTQ_DESC_F_WRITE;
+        desc[2].next = 0;
+    }
 
     vring_avail_t *avail = (vring_avail_t *)(uintptr_t)d->avail_phys;
     avail->ring[avail->idx % d->queue_size] = 0;
     __atomic_thread_fence(__ATOMIC_SEQ_CST);
     avail->idx = (uint16_t)(avail->idx + 1u);
     __atomic_thread_fence(__ATOMIC_SEQ_CST);
-    vwrite16(d->notify, (uint32_t)d->queue_notify_off * d->notify_multiplier, 0);
+    if (!(is_flush && g_test_flush_timeout)) {
+        vwrite16(d->notify, (uint32_t)d->queue_notify_off * d->notify_multiplier, 0);
+    }
 
     vring_used_t *used = (vring_used_t *)(uintptr_t)d->used_phys;
     const uint64_t deadline = timer_ticks() + VIRTIO_BLK_TIMEOUT_TICKS;
@@ -256,6 +277,10 @@ static int virtio_blk_request(block_device_t *bdev, uint64_t lba, uint32_t count
         result = BLOCK_EIO;
         d->errors++;
     }
+    if (is_flush && g_test_flush_error) {
+        result = BLOCK_EIO; /* injected completion error */
+        d->errors++;
+    }
     if (d->isr != 0) {
         (void)vread8(d->isr, 0); /* clear the interrupt status */
     }
@@ -274,6 +299,15 @@ static int virtio_blk_read(block_device_t *bdev, uint64_t lba, uint32_t count, v
 static int virtio_blk_write(block_device_t *bdev, uint64_t lba, uint32_t count, void *buffer)
 {
     return virtio_blk_request(bdev, lba, count, buffer, VIRTIO_BLK_T_OUT);
+}
+
+static int virtio_blk_flush(block_device_t *bdev)
+{
+    virtio_blk_t *d = (virtio_blk_t *)bdev->private_data;
+    if (d == NULL || !d->present || !d->flush_ok) {
+        return BLOCK_ENOTSUP;
+    }
+    return virtio_blk_request(bdev, 0, 0, NULL, VIRTIO_BLK_T_FLUSH);
 }
 
 /* ---------------------------------------------------------------- */
@@ -347,7 +381,12 @@ static bool virtio_blk_init_one(virtio_blk_t *d, const pci_device_t *pci)
         d->error = "legacy-only virtio device (VIRTIO_F_VERSION_1 required)";
         return false;
     }
-    write_driver_features(d, 1ull << VIRTIO_F_VERSION_1);
+    uint64_t driver_features = 1ull << VIRTIO_F_VERSION_1;
+    if (features & (1ull << VIRTIO_BLK_F_FLUSH)) {
+        driver_features |= 1ull << VIRTIO_BLK_F_FLUSH;
+        d->flush_ok = true; /* only advertised after successful negotiation */
+    }
+    write_driver_features(d, driver_features);
     status_set(d, VIRTIO_STATUS_FEAT_OK);
     if ((vread8(d->common, VQ_DEVICE_STATUS) & VIRTIO_STATUS_FEAT_OK) == 0) {
         d->error = "feature negotiation rejected";
@@ -399,6 +438,8 @@ static bool virtio_blk_init_one(virtio_blk_t *d, const pci_device_t *pci)
     d->block.read_only = false;
     d->block.read = virtio_blk_read;
     d->block.write = virtio_blk_write;
+    d->block.flush = virtio_blk_flush;
+    d->block.supports_flush = d->flush_ok;
     d->block.private_data = d;
     if (block_register(&d->block) != BLOCK_OK) {
         d->error = "block layer rejected the device";
@@ -452,6 +493,20 @@ uint64_t virtio_blk_features(uint32_t index)
 uint64_t virtio_blk_timeouts(uint32_t index)
 {
     return index < g_dev_count ? g_devs[index].timeouts : 0;
+}
+
+void virtio_blk_test_flush_error(uint32_t index, bool enable)
+{
+    if (index == 0) {
+        g_test_flush_error = enable;
+    }
+}
+
+void virtio_blk_test_flush_timeout(uint32_t index, bool enable)
+{
+    if (index == 0) {
+        g_test_flush_timeout = enable;
+    }
 }
 
 const char *virtio_blk_error(uint32_t index)

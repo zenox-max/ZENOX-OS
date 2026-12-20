@@ -114,6 +114,14 @@ objects: lowest-free allocation, reuse after close, ownership validation,
 still not internally locked; descriptors and file operations are used from one
 thread per address space.
 
+### Durability
+
+`vfs_write`, `vfs_create` and truncation delegate durability to the
+filesystem: FAT issues device flushes around its metadata updates where the
+backend supports them. The VFS itself makes no durability promise beyond "the
+operation completed" and does not hide flush errors - a failed flush fails the
+operation with `VFS_EIO`.
+
 ## Known limitations
 
 - Read-only operations only; no create, unlink, rename, mkdir, write.

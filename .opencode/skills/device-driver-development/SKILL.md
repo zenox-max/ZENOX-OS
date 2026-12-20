@@ -20,7 +20,10 @@ honest about what hardware it actually supports.
   device reset, polled completions (PCI IRQ routing is not implemented).
 - Block layer (`src/block.c`): device registry, request validation and
   separate device-error / rejected-request accounting.
-- Verified 22/22 boot checks and 31/31 self-tests across the six-configuration
+- Durability: `VIRTIO_BLK_F_FLUSH` is negotiated only when offered, and a
+  flush is only reported as supported after negotiation. A flush is a barrier,
+  never a transaction.
+- Verified 22/22 boot checks and 36/36 self-tests across the six-configuration
   matrix. Details: `docs/storage-architecture.md`, `docs/virtio-blk.md`.
 
 ## Engineering responsibilities

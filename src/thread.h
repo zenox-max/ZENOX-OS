@@ -28,6 +28,7 @@ typedef struct thread {
     uint64_t stack_base;   /* guard page (unmapped)                    */
     uint64_t stack_top;
     bool     owned_stack;  /* stack came from the PMM                  */
+    uint64_t cr3;          /* address space this thread runs in        */
     void   (*entry)(void *);
     void    *arg;
     uint64_t wake_tick;
@@ -76,6 +77,11 @@ void      mutex_lock(mutex_t *m);
 void      mutex_unlock(mutex_t *m);
 
 bool      sched_started(void);
+
+/* Address space attached to the calling thread. Switching is immediate and
+ * safe: the kernel half of every address space is shared. */
+void      thread_set_address_space(uint64_t cr3);
+uint64_t  thread_address_space(void);
 
 #ifdef __cplusplus
 }

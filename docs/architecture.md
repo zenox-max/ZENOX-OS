@@ -54,6 +54,7 @@ kernel                src/kernel.c      zenox_entry(), init order
 | IRQ | `irq.c/.h` | Vector registry, EOI policy, spurious handling, latency |
 | SMP | `smp.c/.h` | Processor discovery, per-CPU data, prepared AP stacks |
 | Threads | `thread.c/.h`, `arch/thread.asm` | TCBs, guarded stacks, context switch, preemptive scheduler, wait queues and mutexes |
+| Processes | `process.c/.h` | PCBs, private address spaces, switching, ownership and cleanup |
 | CPU | `cpu.c/.h`, `arch/isr.asm`, `arch/cpu.asm`, `arch/entry.asm` | Descriptor tables, stack, PIC, ISR dispatch, panic |
 | Timer | `timer.c/.h` | PIT 100 Hz tick, TSC calibration |
 | Keyboard | `keyboard.c/.h` | PS/2 scan code set 1 to ASCII, IRQ1 ring |
@@ -69,6 +70,9 @@ kernel                src/kernel.c      zenox_entry(), init order
 - x86-64 long mode, ring 0 only. No user mode, no syscalls.
 - One CPU, preemptive round-robin kernel threads (M4 stages 1-2); interrupt
   handlers preempt threads. See `docs/scheduler.md`.
+- Each thread carries an address space (`cr3`); processes own private PML4s
+  whose kernel half is shared with the master address space (M4 stage 3). See
+  `docs/processes.md`.
 - GDT: null, 64-bit kernel code `0x08`, kernel data `0x10`, dormant user data
   `0x18` and user code `0x20` for the future.
 - Paging: the kernel owns a 4-level address space, identity-mapped, with NX and

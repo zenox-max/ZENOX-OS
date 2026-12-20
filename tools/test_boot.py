@@ -351,6 +351,9 @@ def main():
         out = run_cmd("cpus")
         check("cpus reports processor topology", "Processor topology" in out and "BSP" in out)
 
+        out = run_cmd("procs")
+        check("procs reports process table", "Processes" in out and "address-space switches" in out)
+
         out = run_cmd("echo hello zenox")
         check("echo returns text", "\nhello zenox" in out.replace("\r\n", "\n"))
 

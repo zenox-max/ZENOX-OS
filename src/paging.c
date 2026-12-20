@@ -9,9 +9,12 @@
 #define PAGE_2M_SIZE 0x200000ull
 #define PAGE_1G_SIZE 0x40000000ull
 
-static uint64_t       *g_root;
-static uint64_t        g_root_phys;
-static paging_stats_t  g_stats;
+#define USER_PML4_FIRST ((PAGING_USER_BASE >> 39) & 0x1FFu)
+#define USER_PML4_LAST  (((PAGING_USER_BASE + PAGING_USER_WINDOW - 1u) >> 39) & 0x1FFu)
+
+static uint64_t      *g_root;
+static uint64_t       g_root_phys;
+static paging_stats_t g_stats;
 
 /* ---------------------------------------------------------------- */
 /* Helpers                                                          */
@@ -60,24 +63,31 @@ static bool is_ram_type(uint32_t type)
     }
 }
 
-/* Ensure an upper-level entry points to a table (never a huge page). */
-static bool ensure_table(uint64_t *entry)
+/* Ensure an upper-level entry points to a table (never a huge page).
+ * User mappings need U/S set on every level, so propagate it. */
+static bool ensure_table(uint64_t *entry, uint64_t flags)
 {
     if (*entry & PTE_PRESENT) {
-        return (*entry & PTE_HUGE) == 0;
+        if ((*entry & PTE_HUGE) != 0) {
+            return false;
+        }
+        if (flags & PTE_USER) {
+            *entry |= PTE_USER;
+        }
+        return true;
     }
     uint64_t *table = new_table();
     if (!table) {
         return false;
     }
-    *entry = (uint64_t)(uintptr_t)table | PTE_PRESENT | PTE_WRITE;
+    *entry = (uint64_t)(uintptr_t)table | PTE_PRESENT | PTE_WRITE | (flags & PTE_USER);
     return true;
 }
 
 /* Split a 2 MiB PD entry into a page table. */
-static bool split_2m(uint64_t va)
+static bool split_2m(uint64_t *root, uint64_t va)
 {
-    uint64_t *pml4e = &g_root[index_of(va, 3)];
+    uint64_t *pml4e = &root[index_of(va, 3)];
     if (!(*pml4e & PTE_PRESENT) || (*pml4e & PTE_HUGE)) {
         return false;
     }
@@ -102,7 +112,7 @@ static bool split_2m(uint64_t va)
     for (uint32_t i = 0; i < ENTRY_COUNT; i++) {
         pt[i] = (base + (uint64_t)i * PAGE_SIZE) | flags | PTE_PRESENT;
     }
-    *pde = (uint64_t)(uintptr_t)pt | PTE_PRESENT | PTE_WRITE;
+    *pde = (uint64_t)(uintptr_t)pt | PTE_PRESENT | PTE_WRITE | (*pde & PTE_USER);
     g_stats.splits++;
     return true;
 }
@@ -110,23 +120,21 @@ static bool split_2m(uint64_t va)
 /* ---------------------------------------------------------------- */
 /* Mapping                                                          */
 /* ---------------------------------------------------------------- */
-static bool map_2m(uint64_t va, uint64_t pa, uint64_t flags)
+static bool map_2m(uint64_t *root, uint64_t va, uint64_t pa, uint64_t flags)
 {
-    uint64_t *pml4e = &g_root[index_of(va, 3)];
-    if (!ensure_table(pml4e)) {
+    uint64_t *pml4e = &root[index_of(va, 3)];
+    if (!ensure_table(pml4e, flags)) {
         return false;
     }
     uint64_t *pdpt = as_table(*pml4e);
     uint64_t *pdpte = &pdpt[index_of(va, 2)];
-    if (!ensure_table(pdpte)) {
+    if (!ensure_table(pdpte, flags)) {
         return false;
     }
     uint64_t *pd = as_table(*pdpte);
     uint64_t *pde = &pd[index_of(va, 1)];
-    if (*pde & PTE_PRESENT) {
-        if (!(*pde & PTE_HUGE)) {
-            return false; /* already split: caller falls back to 4 KiB */
-        }
+    if ((*pde & PTE_PRESENT) && !(*pde & PTE_HUGE)) {
+        return false; /* already split: caller falls back to 4 KiB */
     }
     *pde = (pa & PTE_ADDR_MASK) | PTE_HUGE | (flags & ~PTE_ADDR_MASK) | PTE_PRESENT;
     tlb_flush_page(va);
@@ -134,10 +142,10 @@ static bool map_2m(uint64_t va, uint64_t pa, uint64_t flags)
     return true;
 }
 
-static bool map_4k(uint64_t va, uint64_t pa, uint64_t flags)
+static bool map_4k(uint64_t *root, uint64_t va, uint64_t pa, uint64_t flags)
 {
-    uint64_t *pml4e = &g_root[index_of(va, 3)];
-    if (!ensure_table(pml4e)) {
+    uint64_t *pml4e = &root[index_of(va, 3)];
+    if (!ensure_table(pml4e, flags)) {
         return false;
     }
     uint64_t *pdpt = as_table(*pml4e);
@@ -145,17 +153,17 @@ static bool map_4k(uint64_t va, uint64_t pa, uint64_t flags)
     if (*pdpte & PTE_HUGE) {
         return false;
     }
-    if (!ensure_table(pdpte)) {
+    if (!ensure_table(pdpte, flags)) {
         return false;
     }
     uint64_t *pd = as_table(*pdpte);
     uint64_t *pde = &pd[index_of(va, 1)];
     if (*pde & PTE_HUGE) {
-        if (!split_2m(va)) {
+        if (!split_2m(root, va)) {
             return false;
         }
     }
-    if (!ensure_table(pde)) {
+    if (!ensure_table(pde, flags)) {
         return false;
     }
     uint64_t *pt = as_table(*pde);
@@ -165,9 +173,9 @@ static bool map_4k(uint64_t va, uint64_t pa, uint64_t flags)
     return true;
 }
 
-bool paging_map(uint64_t va, uint64_t pa, uint64_t size, uint64_t flags)
+static bool map_range(uint64_t *root, uint64_t va, uint64_t pa, uint64_t size, uint64_t flags)
 {
-    if (g_root == NULL || size == 0 ||
+    if (root == NULL || size == 0 ||
         (va & (PAGE_SIZE - 1u)) != 0 || (pa & (PAGE_SIZE - 1u)) != 0) {
         g_stats.map_failures++;
         return false;
@@ -176,14 +184,14 @@ bool paging_map(uint64_t va, uint64_t pa, uint64_t size, uint64_t flags)
 
     while (size > 0) {
         if (((va | pa) & (PAGE_2M_SIZE - 1u)) == 0 && size >= PAGE_2M_SIZE) {
-            if (map_2m(va, pa, flags)) {
+            if (map_2m(root, va, pa, flags)) {
                 va += PAGE_2M_SIZE;
                 pa += PAGE_2M_SIZE;
                 size -= PAGE_2M_SIZE;
                 continue;
             }
         }
-        if (!map_4k(va, pa, flags)) {
+        if (!map_4k(root, va, pa, flags)) {
             g_stats.map_failures++;
             return false;
         }
@@ -192,6 +200,16 @@ bool paging_map(uint64_t va, uint64_t pa, uint64_t size, uint64_t flags)
         size -= PAGE_SIZE;
     }
     return true;
+}
+
+bool paging_map(uint64_t va, uint64_t pa, uint64_t size, uint64_t flags)
+{
+    return map_range(g_root, va, pa, size, flags);
+}
+
+bool paging_map_in(uint64_t pml4_phys, uint64_t va, uint64_t pa, uint64_t size, uint64_t flags)
+{
+    return map_range((uint64_t *)(uintptr_t)pml4_phys, va, pa, size, flags);
 }
 
 /* ---------------------------------------------------------------- */
@@ -208,9 +226,9 @@ static bool table_empty(const uint64_t *t)
 }
 
 /* Free page-table pages that became empty after an unmap. */
-static void reclaim(uint64_t va)
+static void reclaim(uint64_t *root, uint64_t va)
 {
-    uint64_t *pml4e = &g_root[index_of(va, 3)];
+    uint64_t *pml4e = &root[index_of(va, 3)];
     if (!(*pml4e & PTE_PRESENT) || (*pml4e & PTE_HUGE)) {
         return;
     }
@@ -248,9 +266,9 @@ static void reclaim(uint64_t va)
     *pml4e = 0;
 }
 
-static bool unmap_2m(uint64_t va)
+static bool unmap_2m(uint64_t *root, uint64_t va)
 {
-    uint64_t *pml4e = &g_root[index_of(va, 3)];
+    uint64_t *pml4e = &root[index_of(va, 3)];
     if (!(*pml4e & PTE_PRESENT)) {
         return false;
     }
@@ -270,9 +288,9 @@ static bool unmap_2m(uint64_t va)
     return true;
 }
 
-static bool unmap_4k(uint64_t va)
+static bool unmap_4k(uint64_t *root, uint64_t va)
 {
-    uint64_t *pml4e = &g_root[index_of(va, 3)];
+    uint64_t *pml4e = &root[index_of(va, 3)];
     if (!(*pml4e & PTE_PRESENT)) {
         return false;
     }
@@ -287,7 +305,7 @@ static bool unmap_4k(uint64_t va)
         return false;
     }
     if (*pde & PTE_HUGE) {
-        if (!split_2m(va)) {
+        if (!split_2m(root, va)) {
             return false;
         }
     }
@@ -299,25 +317,25 @@ static bool unmap_4k(uint64_t va)
     *pte = 0;
     tlb_flush_page(va);
     g_stats.unmaps++;
-    reclaim(va);
+    reclaim(root, va);
     return true;
 }
 
-bool paging_unmap(uint64_t va, uint64_t size)
+static bool unmap_range(uint64_t *root, uint64_t va, uint64_t size)
 {
-    if (g_root == NULL || size == 0 || (va & (PAGE_SIZE - 1u)) != 0) {
+    if (root == NULL || size == 0 || (va & (PAGE_SIZE - 1u)) != 0) {
         return false;
     }
     size = (size + PAGE_SIZE - 1u) & ~(uint64_t)(PAGE_SIZE - 1u);
     while (size > 0) {
         if ((va & (PAGE_2M_SIZE - 1u)) == 0 && size >= PAGE_2M_SIZE) {
-            if (unmap_2m(va)) {
+            if (unmap_2m(root, va)) {
                 va += PAGE_2M_SIZE;
                 size -= PAGE_2M_SIZE;
                 continue;
             }
         }
-        if (!unmap_4k(va)) {
+        if (!unmap_4k(root, va)) {
             return false;
         }
         va += PAGE_SIZE;
@@ -326,12 +344,22 @@ bool paging_unmap(uint64_t va, uint64_t size)
     return true;
 }
 
+bool paging_unmap(uint64_t va, uint64_t size)
+{
+    return unmap_range(g_root, va, size);
+}
+
+bool paging_unmap_in(uint64_t pml4_phys, uint64_t va, uint64_t size)
+{
+    return unmap_range((uint64_t *)(uintptr_t)pml4_phys, va, size);
+}
+
 /* ---------------------------------------------------------------- */
 /* Protection                                                       */
 /* ---------------------------------------------------------------- */
-static bool protect_2m(uint64_t va, uint64_t flags)
+static bool protect_2m(uint64_t *root, uint64_t va, uint64_t flags)
 {
-    uint64_t *pml4e = &g_root[index_of(va, 3)];
+    uint64_t *pml4e = &root[index_of(va, 3)];
     if (!(*pml4e & PTE_PRESENT)) {
         return false;
     }
@@ -351,9 +379,9 @@ static bool protect_2m(uint64_t va, uint64_t flags)
     return true;
 }
 
-static bool protect_4k(uint64_t va, uint64_t flags)
+static bool protect_4k(uint64_t *root, uint64_t va, uint64_t flags)
 {
-    uint64_t *pml4e = &g_root[index_of(va, 3)];
+    uint64_t *pml4e = &root[index_of(va, 3)];
     if (!(*pml4e & PTE_PRESENT)) {
         return false;
     }
@@ -368,7 +396,7 @@ static bool protect_4k(uint64_t va, uint64_t flags)
         return false;
     }
     if (*pde & PTE_HUGE) {
-        if (!split_2m(va)) {
+        if (!split_2m(root, va)) {
             return false;
         }
     }
@@ -383,21 +411,21 @@ static bool protect_4k(uint64_t va, uint64_t flags)
     return true;
 }
 
-bool paging_protect(uint64_t va, uint64_t size, uint64_t flags)
+static bool protect_range(uint64_t *root, uint64_t va, uint64_t size, uint64_t flags)
 {
-    if (g_root == NULL || size == 0 || (va & (PAGE_SIZE - 1u)) != 0) {
+    if (root == NULL || size == 0 || (va & (PAGE_SIZE - 1u)) != 0) {
         return false;
     }
     size = (size + PAGE_SIZE - 1u) & ~(uint64_t)(PAGE_SIZE - 1u);
     while (size > 0) {
         if ((va & (PAGE_2M_SIZE - 1u)) == 0 && size >= PAGE_2M_SIZE) {
-            if (protect_2m(va, flags)) {
+            if (protect_2m(root, va, flags)) {
                 va += PAGE_2M_SIZE;
                 size -= PAGE_2M_SIZE;
                 continue;
             }
         }
-        if (!protect_4k(va, flags)) {
+        if (!protect_4k(root, va, flags)) {
             return false;
         }
         va += PAGE_SIZE;
@@ -406,18 +434,28 @@ bool paging_protect(uint64_t va, uint64_t size, uint64_t flags)
     return true;
 }
 
+bool paging_protect(uint64_t va, uint64_t size, uint64_t flags)
+{
+    return protect_range(g_root, va, size, flags);
+}
+
+bool paging_protect_in(uint64_t pml4_phys, uint64_t va, uint64_t size, uint64_t flags)
+{
+    return protect_range((uint64_t *)(uintptr_t)pml4_phys, va, size, flags);
+}
+
 /* ---------------------------------------------------------------- */
 /* Queries                                                          */
 /* ---------------------------------------------------------------- */
-bool paging_query(uint64_t va, page_flags_t *out)
+static bool query_root(uint64_t *root, uint64_t va, page_flags_t *out)
 {
     memset(out, 0, sizeof(*out));
-    if (g_root == NULL) {
+    if (root == NULL) {
         return false;
     }
 
     uint64_t entries[LEVELS];
-    uint64_t *table = g_root;
+    uint64_t *table = root;
     int level = 3;
     for (;;) {
         uint64_t entry = table[index_of(va, level)];
@@ -430,7 +468,9 @@ bool paging_query(uint64_t va, page_flags_t *out)
             out->present = 1;
             out->huge = 1;
             out->phys = (entry & PTE_ADDR_MASK & ~(page_size - 1u)) + (va & (page_size - 1u));
-            out->write = (entries[3] & entries[2] & entries[1] & PTE_WRITE) != 0;
+            uint64_t acc = entries[3] & entries[2] & entries[1];
+            out->write = (acc & PTE_WRITE) != 0;
+            out->user = (acc & PTE_USER) != 0;
             out->exec = ((entries[3] | entries[2] | entries[1]) & PTE_NX) == 0;
             return true;
         }
@@ -438,13 +478,25 @@ bool paging_query(uint64_t va, page_flags_t *out)
             out->present = 1;
             out->huge = 0;
             out->phys = (entry & PTE_ADDR_MASK) + (va & 0xFFFu);
-            out->write = (entries[3] & entries[2] & entries[1] & entries[0] & PTE_WRITE) != 0;
+            uint64_t acc = entries[3] & entries[2] & entries[1] & entries[0];
+            out->write = (acc & PTE_WRITE) != 0;
+            out->user = (acc & PTE_USER) != 0;
             out->exec = ((entries[3] | entries[2] | entries[1] | entries[0]) & PTE_NX) == 0;
             return true;
         }
         table = as_table(entry);
         level--;
     }
+}
+
+bool paging_query(uint64_t va, page_flags_t *out)
+{
+    return query_root(g_root, va, out);
+}
+
+bool paging_query_in(uint64_t pml4_phys, uint64_t va, page_flags_t *out)
+{
+    return query_root((uint64_t *)(uintptr_t)pml4_phys, va, out);
 }
 
 bool paging_translate(uint64_t va, uint64_t *pa_out)
@@ -462,9 +514,87 @@ uint64_t paging_cr3(void)
     return g_root_phys;
 }
 
+uint64_t paging_kernel_root(void)
+{
+    return g_root_phys;
+}
+
 void paging_stats(paging_stats_t *out)
 {
     *out = g_stats;
+}
+
+/* ---------------------------------------------------------------- */
+/* Address spaces                                                   */
+/* ---------------------------------------------------------------- */
+bool paging_create_address_space(uint64_t *pml4_phys_out)
+{
+    if (g_root == NULL) {
+        return false;
+    }
+    uint64_t phys = pmm_alloc_pages(1);
+    if (phys == 0) {
+        return false;
+    }
+    uint64_t *pml4 = (uint64_t *)(uintptr_t)phys;
+    for (uint32_t i = 0; i < ENTRY_COUNT; i++) {
+        pml4[i] = (i >= USER_PML4_FIRST && i <= USER_PML4_LAST) ? 0 : g_root[i];
+    }
+    *pml4_phys_out = phys;
+    return true;
+}
+
+uint64_t paging_destroy_address_space(uint64_t pml4_phys)
+{
+    if (pml4_phys == 0 || pml4_phys == g_root_phys) {
+        return 0;
+    }
+    uint64_t freed = 0;
+    uint64_t *pml4 = (uint64_t *)(uintptr_t)pml4_phys;
+
+    for (uint32_t i = USER_PML4_FIRST; i <= USER_PML4_LAST; i++) {
+        if (!(pml4[i] & PTE_PRESENT)) {
+            continue;
+        }
+        uint64_t *pdpt = as_table(pml4[i]);
+        for (uint32_t j = 0; j < ENTRY_COUNT; j++) {
+            if (!(pdpt[j] & PTE_PRESENT)) {
+                continue;
+            }
+            if (pdpt[j] & PTE_HUGE) {
+                pmm_free_pages(pdpt[j] & PTE_ADDR_MASK, PAGE_1G_SIZE / PAGE_SIZE);
+                freed += PAGE_1G_SIZE / PAGE_SIZE;
+                continue;
+            }
+            uint64_t *pd = as_table(pdpt[j]);
+            for (uint32_t k = 0; k < ENTRY_COUNT; k++) {
+                if (!(pd[k] & PTE_PRESENT)) {
+                    continue;
+                }
+                if (pd[k] & PTE_HUGE) {
+                    pmm_free_pages(pd[k] & PTE_ADDR_MASK, PAGE_2M_SIZE / PAGE_SIZE);
+                    freed += PAGE_2M_SIZE / PAGE_SIZE;
+                    continue;
+                }
+                uint64_t *pt = as_table(pd[k]);
+                for (uint32_t l = 0; l < ENTRY_COUNT; l++) {
+                    if (pt[l] & PTE_PRESENT) {
+                        pmm_free_pages(pt[l] & PTE_ADDR_MASK, 1);
+                        freed++;
+                    }
+                }
+                pmm_free_pages((uint64_t)(uintptr_t)pt, 1);
+                freed++;
+            }
+            pmm_free_pages((uint64_t)(uintptr_t)pd, 1);
+            freed++;
+        }
+        pmm_free_pages((uint64_t)(uintptr_t)pdpt, 1);
+        freed++;
+    }
+    pmm_free_pages(pml4_phys, 1);
+    freed++;
+    return freed;
 }
 
 /* ---------------------------------------------------------------- */

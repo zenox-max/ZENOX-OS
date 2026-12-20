@@ -24,6 +24,9 @@ memory budget. The system must stay comfortable at 2 GB and scale up.
 - Paging: 4-level, 4 KiB/2 MiB pages, map/unmap/protect/query/translate,
   page-table reclaim, `invlpg`. Kernel identity map, W^X image, NX, CR0.WP,
   guard page below the 64 KiB kernel stack. See `docs/memory-layout.md`.
+- Address spaces (M4 stage 3): each process owns a PML4 that shares the kernel
+  entries and has a private 1 TiB user window at 64 TiB; `PTE_USER` is set at
+  every level for user pages. See `docs/processes.md`.
 - Tests: selftest suites for PMM, heap, paging and protection; boot matrix at
   256 MiB, 2 GiB and 5 GiB.
 

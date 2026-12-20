@@ -32,6 +32,7 @@ static thread_t *g_sleep_list;
 static uint32_t g_slice;
 static bool g_sched_started;
 static bool g_need_resched;
+static uint64_t g_active_cr3;
 
 static void sched_post_irq(void);
 
@@ -99,6 +100,10 @@ static void schedule(void)
 
     g_switch_count++;
     next->switches++;
+    if (next->cr3 != g_active_cr3) {
+        write_cr3(next->cr3);
+        g_active_cr3 = next->cr3;
+    }
     thread_switch(&prev->rsp, &next->rsp);
     /* Resumed on this thread's stack: reclaim threads that died meanwhile. */
     thread_reap();
@@ -134,6 +139,7 @@ static thread_t *thread_alloc(const char *name, void (*entry)(void *), void *arg
     t->stack_base = base;
     t->stack_top = top;
     t->owned_stack = true;
+    t->cr3 = paging_cr3();
     t->entry = entry;
     t->arg = arg;
     fault_register_guard(base, PAGE_SIZE, t->name);
@@ -170,10 +176,12 @@ void thread_init(void)
     strncpy(main_thread->name, "main", THREAD_NAME_MAX - 1);
     main_thread->state = THREAD_RUNNING;
     main_thread->owned_stack = false;
+    main_thread->cr3 = paging_cr3();
     main_thread->stack_base = (uint64_t)(uintptr_t)kernel_stack_guard;
     main_thread->stack_top = (uint64_t)(uintptr_t)kernel_stack_top;
     fault_register_guard(main_thread->stack_base, PAGE_SIZE, "main stack");
     g_current = main_thread;
+    g_active_cr3 = paging_cr3();
 
     /* The idle thread is the fallback when nothing else is runnable; it is
      * deliberately kept out of the ready queue. */
@@ -306,6 +314,24 @@ void sched_start(void)
 bool sched_started(void)
 {
     return g_sched_started;
+}
+
+void thread_set_address_space(uint64_t cr3)
+{
+    const uint64_t flags = irq_save();
+    if (g_current) {
+        g_current->cr3 = cr3;
+    }
+    if (g_active_cr3 != cr3) {
+        write_cr3(cr3);
+        g_active_cr3 = cr3;
+    }
+    irq_restore(flags);
+}
+
+uint64_t thread_address_space(void)
+{
+    return g_active_cr3;
 }
 
 /* Called from the timer interrupt (interrupts are disabled). Only marks a

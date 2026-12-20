@@ -45,8 +45,11 @@ high canonical
   W^X is enforced: a page that is both writable and executable in the PE
   metadata is forced read-only executable.
 - The 4 KiB page below the kernel stack is unmapped as a guard page.
-- Nothing else is mapped: no user space, no arbitrary MMIO, no device memory
-  beyond the framebuffer, LAPIC and I/O APIC pages.
+- Kernel mappings are shared by every address space; each process has a
+  private 1 TiB user window at 64 TiB (`PAGING_USER_BASE`, PML4 entries
+  128-129) with `PTE_USER` set at every level (`docs/processes.md`).
+- Nothing else is mapped: no arbitrary MMIO, no device memory beyond the
+  framebuffer, LAPIC and I/O APIC pages.
 
 Page-table pages themselves live in ordinary RAM and are identity-mapped.
 

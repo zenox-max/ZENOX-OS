@@ -77,6 +77,7 @@ Initialization contract:
 | `src/irq.c/.h` | Vector registry, EOI policy, spurious handling, latency |
 | `src/smp.c/.h` | Processor discovery, per-CPU data, prepared AP stacks |
 | `src/thread.c/.h` | Kernel threads, preemptive scheduler, sleep, wait queues, mutexes |
+| `src/process.c/.h` | Process control blocks, private address spaces, switching and cleanup |
 | `src/arch/thread.asm` | Context switch and new-thread bootstrap |
 | `src/arch/fault.asm` | Probe context save/restore, guarded read/write/exec |
 | `src/console.c/.h` | framebuffer terminal + COM1 mirror, `kprintf`/`ksnprintf`, status bar |

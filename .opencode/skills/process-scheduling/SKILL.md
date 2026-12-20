@@ -9,7 +9,7 @@ The current kernel runs preemptive round-robin kernel threads in ring 0;
 processes, user mode and syscalls arrive in later stages. This skill owns the
 execution model without breaking interrupts or memory safety.
 
-## Current implementation (M4 stages 1-2, verified)
+## Current implementation (M4 stages 1-3, verified)
 
 - Kernel threads (`src/thread.c`): 16 TCB slots, 32 KiB guarded stacks, create/
   exit/yield/sleep, context switch in `src/arch/thread.asm`.
@@ -17,10 +17,14 @@ execution model without breaking interrupts or memory safety.
   context switches in a post-EOI hook (`irq_set_post_eoi_hook`).
 - Blocking: sleep list, wait queues with atomic test-and-block under
   interrupt-disabled sections, a mutex built on them.
+- Processes (`src/process.c`): PCBs, private 4-level address spaces with a
+  shared kernel half and a 1 TiB user window at 64 TiB, per-thread CR3,
+  creation/termination with full page ownership and cleanup.
 - PMM and heap critical sections disable interrupts, so preemption cannot
   corrupt allocator state.
-- Verified: 20/20 boot checks and 20/20 self-tests across ESP, ISO, 2 GiB,
-  5 GiB, `-smp 2` and `-cpu max`. Details in `docs/scheduler.md`.
+- Verified: 21/21 boot checks and 21/21 self-tests across ESP, ISO, 2 GiB,
+  5 GiB, `-smp 2` and `-cpu max`. Details in `docs/scheduler.md` and
+  `docs/processes.md`.
 
 ## Engineering responsibilities
 

@@ -5,14 +5,20 @@
 #include "thread.h"
 
 /*
- * Timer subsystem. The PIT is the reference clock and the fallback tick
- * source; when the local APIC is active the APIC timer (periodic, or
- * TSC-deadline one-shot when the CPU supports it) drives the tick.
+ * Timer subsystem (kernel 0.1.0, M4).
  *
- * Calibration deliberately waits on PIT interrupts with the CPU halted: under
- * emulation the LAPIC timer advances at a different rate while the CPU is busy
- * than while it is idle, so a busy-wait window would mis-calibrate the period.
- * On real hardware the rate is constant and this is equally correct.
+ * The PIT is the reference clock and the fallback tick source. The LAPIC timer
+ * (periodic, or TSC-deadline one-shot when the CPU exposes it) drives the tick
+ * when the APIC is active.
+ *
+ * Calibration is done against the PIT with the CPU halted: under emulation the
+ * LAPIC timer advances at a different rate while the CPU is busy than while it
+ * is idle, so busy-wait windows mis-calibrate the period. On hardware the rate
+ * is constant and the same method is exact.
+ *
+ * The periodic LAPIC period is then refined in a closed loop by counting LAPIC
+ * and PIT interrupts over the same window - two timers observed in the same
+ * regime, with no dependence on TSC-vs-hlt accounting.
  */
 
 namespace {
@@ -24,11 +30,13 @@ constexpr uint16_t kPitCommand = 0x43;
 constexpr uint32_t kPitBaseHz = 1193182u;
 constexpr uint8_t kPitMode2Binary = 0x34; /* ch0, lobyte/hibyte, mode 2, binary */
 constexpr uint8_t kPitMode0Ch2 = 0xB0;    /* ch2, lobyte/hibyte, mode 0, binary */
-constexpr uint32_t kCalibrationTicks = 10; /* 10 PIT ticks = 100 ms */
+constexpr uint32_t kCalibrationTicks = 10;     /* 10 PIT ticks = 100 ms */
 constexpr uint32_t kTscWindowPitTicks = 47728; /* ~40 ms polled window */
+constexpr uint32_t kRefinePitTicks = 30;       /* 300 ms per refinement pass */
 constexpr uint8_t kApicTimerVector = IRQ_VECTOR_LAPIC_TIMER;
 
 volatile uint64_t g_ticks;
+volatile uint64_t g_pit_cal_ticks;
 uint64_t g_tsc_khz;
 uint32_t g_apic_counts_per_tick;
 bool     g_apic_timer;
@@ -44,17 +52,9 @@ void wait_pit_ticks(uint32_t ticks)
     }
 }
 
-void wait_timer_ticks(uint32_t ticks)
-{
-    const uint64_t start = timer_ticks();
-    while (timer_ticks() - start < ticks) {
-        cpu_hlt();
-    }
-}
-
-/* Busy-wait on PIT channel 2 (polled, no interrupts). The TSC is host-time
- * based, so a busy window avoids hlt-related TSC accounting quirks in
- * emulation while remaining correct on hardware. */
+/* Busy-wait on PIT channel 2 (polled, no interrupts), used only for TSC
+ * calibration: the TSC is host-time based, so a busy window avoids
+ * hlt-related TSC accounting quirks in emulation. */
 void pit_busy_delay(uint32_t ticks)
 {
     if (ticks == 0) {
@@ -73,12 +73,62 @@ void pit_busy_delay(uint32_t ticks)
     }
 }
 
+void pit_calibration_irq(void)
+{
+    g_pit_cal_ticks = g_pit_cal_ticks + 1u;
+}
+
+/* Replace the ISA IRQ0 handler; returns the vector or -1. */
+int pit_set_handler(const char *name, void (*fn)(void))
+{
+    int v = irq_vector_for_isa(0);
+    if (v >= 0) {
+        irq_detach(v);
+    }
+    v = irq_attach_isa(0, name, fn);
+    if (v >= 0) {
+        irq_unmask_isa(0);
+    }
+    return v;
+}
+
 void tsc_deadline_rearm(void)
 {
     g_next_tsc += g_tsc_per_tick;
     apic_timer_tsc_deadline(g_next_tsc);
 }
 
+/* Measure the LAPIC period against PIT interrupts and scale the initial count
+ * until 20 LAPIC ticks line up with 20 PIT ticks (both 100 Hz). */
+void refine_apic_period(void)
+{
+    for (int pass = 0; pass < 2; pass++) {
+        g_pit_cal_ticks = 0;
+        g_ticks = 0;
+        while (g_pit_cal_ticks < kRefinePitTicks) {
+            cpu_hlt();
+        }
+        const uint64_t apic_ticks = g_ticks;
+        const uint64_t pit_ticks = g_pit_cal_ticks;
+        if (apic_ticks == 0 || pit_ticks == 0) {
+            return;
+        }
+        uint64_t corrected = (uint64_t)g_apic_counts_per_tick * apic_ticks / pit_ticks;
+        if (corrected < g_apic_counts_per_tick / 2u) {
+            corrected = g_apic_counts_per_tick / 2u;
+        }
+        if (corrected > g_apic_counts_per_tick * 2u) {
+            corrected = g_apic_counts_per_tick * 2u;
+        }
+        g_apic_counts_per_tick = (uint32_t)corrected;
+        apic_timer_stop();
+        apic_timer_lvt(kApicTimerVector | (1u << 17));
+        apic_timer_init_count(g_apic_counts_per_tick);
+    }
+    g_ticks = 0;
+}
+
+/* Initial LAPIC calibration against 10 PIT ticks, then start the tick. */
 bool start_apic_timer(void)
 {
     apic_timer_stop();
@@ -113,39 +163,6 @@ bool start_apic_timer(void)
     return true;
 }
 
-/* Closed-loop correction: the initial count comes from a calibration window,
- * which is noisy under emulation. Measure the real period against the TSC and
- * scale the count until it matches 10 ms. On hardware one pass converges. */
-void refine_apic_period(void)
-{
-    if (g_tsc_deadline || !g_apic_timer || g_tsc_khz == 0) {
-        return;
-    }
-    for (int pass = 0; pass < 2; pass++) {
-        g_ticks = 0;
-        const uint64_t c0 = rdtsc();
-        wait_timer_ticks(20);
-        const uint64_t c1 = rdtsc();
-        const uint64_t ticks = timer_ticks();
-        const uint64_t elapsed_ms = (c1 - c0) / g_tsc_khz;
-        if (ticks < 20 || elapsed_ms == 0) {
-            return;
-        }
-        uint64_t corrected = (uint64_t)g_apic_counts_per_tick * ticks * 10u / elapsed_ms;
-        if (corrected < g_apic_counts_per_tick / 2u) {
-            corrected = g_apic_counts_per_tick / 2u;
-        }
-        if (corrected > g_apic_counts_per_tick * 2u) {
-            corrected = g_apic_counts_per_tick * 2u;
-        }
-        g_apic_counts_per_tick = (uint32_t)corrected;
-        apic_timer_stop();
-        apic_timer_lvt(kApicTimerVector | (1u << 17));
-        apic_timer_init_count(g_apic_counts_per_tick);
-    }
-    g_ticks = 0;
-}
-
 } // namespace
 
 void timer_init(void)
@@ -159,18 +176,24 @@ void timer_init(void)
     g_apic_timer = false;
     g_tsc_deadline = false;
 
-    int pit_vector = irq_attach_isa(0, "pit", timer_on_irq);
-    irq_unmask_isa(0);
+    if (pit_set_handler("pit", timer_on_irq) < 0) {
+        return;
+    }
 
-    /* Calibration window: interrupts are enabled only for the PIT and the CPU
-     * is halted between ticks, matching the regime the timer runs in. */
+    /* Interrupts are enabled only while calibrating; all other sources are
+     * still masked at this point. */
     cpu_sti();
     timer_calibrate_tsc();
 
-    if (apic_active()) {
-        if (start_apic_timer()) {
-            irq_detach(pit_vector); /* APIC timer owns the tick now */
+    if (apic_active() && start_apic_timer()) {
+        if (!g_tsc_deadline) {
+            /* The PIT now serves only as the refinement reference. */
+            pit_set_handler("pit-cal", pit_calibration_irq);
             refine_apic_period();
+        }
+        const int pit_vector = irq_vector_for_isa(0);
+        if (pit_vector >= 0) {
+            irq_detach(pit_vector);
         }
     }
 

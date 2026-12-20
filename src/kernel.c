@@ -13,6 +13,7 @@
 #include "irq.h"
 #include "smp.h"
 #include "thread.h"
+#include "process.h"
 #include "timer.h"
 #include "keyboard.h"
 #include "shell.h"
@@ -136,6 +137,7 @@ void kernel_main(const boot_info_t *info)
     }
     irq_init();
     thread_init();
+    process_init();
     if (apic_active()) {
         irq_attach_vector(IRQ_VECTOR_APIC_ERROR, "apic-error", apic_error_handler, IRQ_CTRL_APIC);
     }

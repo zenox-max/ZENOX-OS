@@ -10,6 +10,7 @@
 #include "irq.h"
 #include "smp.h"
 #include "thread.h"
+#include "process.h"
 #include "timer.h"
 #include "cpu.h"
 #include "io.h"
@@ -49,6 +50,7 @@ static int cmd_acpi(int argc, char **argv);
 static int cmd_irq(int argc, char **argv);
 static int cmd_cpus(int argc, char **argv);
 static int cmd_threads(int argc, char **argv);
+static int cmd_procs(int argc, char **argv);
 static int cmd_poweroff(int argc, char **argv);
 static int cmd_reboot(int argc, char **argv);
 static int cmd_selftest(int argc, char **argv);
@@ -68,6 +70,7 @@ static const cmd_t g_cmds[] = {
     { "irq",      NULL,   "Interrupt controller, vector registry, latency", cmd_irq      },
     { "cpus",     NULL,   "Processor topology from the MADT",              cmd_cpus     },
     { "threads",  NULL,   "Kernel thread table and context switches",      cmd_threads  },
+    { "procs",    NULL,   "Process table and address-space switches",      cmd_procs    },
     { "poweroff", "off",  "Power off the machine via ACPI",               cmd_poweroff },
     { "reboot",   NULL,   "Reset the machine",                            cmd_reboot   },
     { "selftest", NULL,   "Run the kernel self-test suite",               cmd_selftest },
@@ -528,6 +531,33 @@ static int cmd_cpus(int argc, char **argv)
                 c->is_bsp ? "BSP" : c->online ? "online" : "parked",
                 c->stack_top ? "prepared" : "-");
     }
+    return 0;
+}
+
+static int cmd_procs(int argc, char **argv)
+{
+    (void)argc;
+    (void)argv;
+    uint64_t created, exited, switches;
+    process_stats(&created, &exited, &switches);
+
+    kprintf("\n");
+    con_set_color(ZX_COLOR_ACCENT);
+    kprintf("Processes\n");
+    con_reset_color();
+    kprintf("  pid  name              state      address space      pages\n");
+    for (uint32_t i = 0; i < PROCESS_MAX; i++) {
+        const process_t *p = process_at(i);
+        if (p->state == PROCESS_UNUSED) {
+            continue;
+        }
+        kprintf("  %3u  %-16s  %-8s   %p  %llu\n", (unsigned)p->pid, p->name,
+                p->state == PROCESS_RUNNING ? "running" : "ready",
+                (void *)(uintptr_t)p->pml4, (unsigned long long)p->mapped_pages);
+    }
+    kprintf("  %llu created, %llu exited, %llu address-space switches\n",
+            (unsigned long long)created, (unsigned long long)exited,
+            (unsigned long long)switches);
     return 0;
 }
 
@@ -1311,6 +1341,74 @@ static void test_wait_queue(void)
     test_report(ok, "wait queue / lost wakeup", detail);
 }
 
+static void test_process(void)
+{
+    unsigned fails = 0;
+    mem_stats_t m0, m1;
+    /* Let threads from earlier tests finish and be reaped: their stacks are
+     * freed by the scheduler and would otherwise move the PMM baseline. */
+    for (int i = 0; i < 200 && thread_count() > 2; i++) {
+        thread_yield();
+    }
+    thread_reap();
+    pmm_stats(&m0);
+
+    process_t *a = process_create("alpha");
+    process_t *b = process_create("beta");
+    if (!a || !b) {
+        fails |= 1u << 0;
+    }
+
+    const uint64_t va_same = PAGING_USER_BASE;
+    const uint64_t va_private = PAGING_USER_BASE + PAGE_SIZE;
+
+    if (a && b) {
+        if (!process_map_page(a, va_same, PTE_WRITE | PTE_NX)) fails |= 1u << 1;
+        if (!process_map_page(b, va_same, PTE_WRITE | PTE_NX)) fails |= 1u << 1;
+        if (!process_map_page(a, va_private, PTE_WRITE | PTE_NX)) fails |= 1u << 1;
+        if (process_map_page(a, 0x1000, PTE_WRITE | PTE_NX)) fails |= 1u << 2; /* outside window */
+
+        if (!process_enter(a)) fails |= 1u << 3;
+        *(volatile uint64_t *)(uintptr_t)va_same = 0xAAAAAAAAAAAAAAAAull;
+        *(volatile uint64_t *)(uintptr_t)va_private = 0x1111111111111111ull;
+        if (*(volatile uint64_t *)(uintptr_t)va_same != 0xAAAAAAAAAAAAAAAAull) fails |= 1u << 4;
+
+        page_flags_t f;
+        if (!paging_query_in(a->pml4, va_same, &f) || !f.user || !f.write || f.exec) fails |= 1u << 5;
+        if (!paging_query_in(a->pml4, (uint64_t)(uintptr_t)&cmd_selftest, &f) || f.user || !f.exec) fails |= 1u << 5;
+
+        if (!process_enter(b)) fails |= 1u << 3;
+        *(volatile uint64_t *)(uintptr_t)va_same = 0xBBBBBBBBBBBBBBBBull;
+        if (*(volatile uint64_t *)(uintptr_t)va_same != 0xBBBBBBBBBBBBBBBBull) fails |= 1u << 4;
+        /* alpha's private page must not exist in beta's address space */
+        if (!fault_probe_read(va_private)) fails |= 1u << 6;
+        if (fault_last_address() != va_private) fails |= 1u << 6;
+
+        if (!process_enter(a)) fails |= 1u << 3;
+        if (*(volatile uint64_t *)(uintptr_t)va_same != 0xAAAAAAAAAAAAAAAAull) fails |= 1u << 7;
+        if (*(volatile uint64_t *)(uintptr_t)va_private != 0x1111111111111111ull) fails |= 1u << 7;
+
+        process_enter(process_kernel());
+        if (!process_exit(a)) fails |= 1u << 8;
+        if (!process_exit(b)) fails |= 1u << 8;
+    }
+
+    pmm_stats(&m1);
+    if (m1.free_pages != m0.free_pages) {
+        fails |= 1u << 9; /* every process page must return to the PMM */
+    }
+
+    char detail[160];
+    if (fails == 0) {
+        ksnprintf(detail, sizeof(detail),
+                  "private address spaces, same VA holds different data, cross-process probe faults, pages reclaimed");
+    } else {
+        ksnprintf(detail, sizeof(detail), "failure bitmask 0x%x (free %llu -> %llu)",
+                  fails, (unsigned long long)m0.free_pages, (unsigned long long)m1.free_pages);
+    }
+    test_report(fails == 0, "process isolation", detail);
+}
+
 static int cmd_selftest(int argc, char **argv)
 {
     (void)argc;
@@ -1342,6 +1440,7 @@ static int cmd_selftest(int argc, char **argv)
     test_sleep();
     test_mutex();
     test_wait_queue();
+    test_process();
 
     int cpp_failures = cpp_selftest();
     char cpp_detail[64];

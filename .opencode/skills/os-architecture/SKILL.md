@@ -83,6 +83,7 @@ build/          generated artifacts (esp/, obj/, *.log, screenshots)
 | New shell command | `src/shell.c` (`g_cmds[]` + `cmd_*`) |
 | New allocator/memory policy | `src/memory.c/.h` |
 | Page tables / protection   | `src/paging.c/.h`, `src/fault.c/.h` |
+| Process / address space    | `src/process.c/.h` |
 | Output formatting / palette | `src/console.c/.h`, `src/font8x16.c` |
 | New tool / test step | `tools/test_boot.py` |
 

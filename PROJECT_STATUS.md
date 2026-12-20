@@ -17,7 +17,7 @@ Last updated: 2026-12-20
 - **M1 - C++ freestanding foundation**: complete.
 - **M2 - paging and memory protection**: complete.
 - **M3 - platform and interrupt-controller modernization**: complete.
-- **M4 - execution model**: **stages 1-2 complete** (kernel threads, preemptive scheduler); stages 3-5 (processes, syscalls, user mode) awaiting authorization.
+- **M4 - execution model**: **stages 1-3 complete** (kernel threads, preemptive scheduler, processes and address spaces); stages 4-5 (syscalls, user mode) awaiting authorization.
 
 ## M3 summary
 
@@ -54,30 +54,36 @@ Last updated: 2026-12-20
 - Switches only happen after the interrupt controller is acknowledged; the
   scheduler never runs with a lock held or from an unacknowledged IRQ.
 - Documented in `docs/scheduler.md`.
+- **Stage 3 - process infrastructure** (`src/process.c/.h`): process control
+  blocks, private 4-level address spaces with a shared kernel half and a
+  1 TiB user window at 64 TiB, per-thread CR3 switching, process creation and
+  termination, complete page ownership and cleanup, and verified cross-process
+  isolation. Documented in `docs/processes.md`.
 
 ## Build status
 
 - `.\build.ps1` - **passing**. Produces
-  `build/esp/EFI/BOOT/BOOTX64.EFI` (82,432 bytes, PE32+, EFI application,
-  entry `efi_entry`) and `build/zenox.iso` (8,525,824 bytes).
+  `build/esp/EFI/BOOT/BOOTX64.EFI` (88,064 bytes, PE32+, EFI application,
+  entry `efi_entry`) and `build/zenox.iso` (8,529,920 bytes).
 - Toolchain: Clang 23.1.7, NASM 3.02, lld-link 23.1.7, QEMU 11.2.0, Python 3.15.
 
 ## Test results (verified)
 
 | Configuration | Result |
 |---|---|
-| ESP, 256 MiB | **20/20 boot checks**, 20/20 self-tests |
-| ISO, 256 MiB | **20/20 boot checks**, 20/20 self-tests |
-| ESP, 2048 MiB | **20/20 boot checks**, 20/20 self-tests |
-| ESP, 5120 MiB (RAM above 4 GiB) | **20/20 boot checks**, 20/20 self-tests |
-| ESP, `-smp 2` | **20/20 boot checks**, 20/20 self-tests |
-| ESP, `-cpu max` | **20/20 boot checks**, 20/20 self-tests |
+| ESP, 256 MiB | **21/21 boot checks**, 21/21 self-tests |
+| ISO, 256 MiB (3 consecutive runs) | **21/21 boot checks**, 21/21 self-tests |
+| ESP, 2048 MiB | **21/21 boot checks**, 21/21 self-tests |
+| ESP, 5120 MiB (RAM above 4 GiB) | **21/21 boot checks**, 21/21 self-tests |
+| ESP, `-smp 2` | **21/21 boot checks**, 21/21 self-tests |
+| ESP, `-cpu max` | **21/21 boot checks**, 21/21 self-tests |
 
-The 20 kernel self-test suites include strings, framebuffer, PMM, heap
+The 21 kernel self-test suites include strings, framebuffer, PMM, heap
 (slab/large/aligned/free/reuse/double-free), IDT (256 gates), timer accuracy,
 RTC, CPUID/TSC, COM1/i8042, paging, protection and fault recovery, ACPI,
 APIC + vector registry, SMP topology, kernel threads, preemptive round-robin,
-sleep/wake, mutex, wait queue/lost wakeup, and the C++ runtime.
+sleep/wake, mutex, wait queue/lost wakeup, process isolation, and the C++
+runtime.
 
 ## Verified limitations
 
@@ -117,6 +123,12 @@ panic path de-duplicated on serial.
   regime under emulation; calibration now waits on PIT interrupts with `hlt`.
 - A thread woken from sleep could wait up to a full time slice; the idle thread
   now reschedules immediately when something wakes.
+- User mappings had no U/S bit on intermediate page-table entries, so no page
+  would have been user-accessible; fixed in table creation and splitting.
+- The process-isolation test's PMM baseline raced with the reaper freeing
+  earlier threads' stacks; the test now waits for the system to quiesce.
+- The periodic LAPIC period is now refined by counting LAPIC vs PIT interrupts
+  over the same window instead of TSC deltas across `hlt`.
 
 ## Other known limitations
 
@@ -127,14 +139,14 @@ panic path de-duplicated on serial.
 - Fault recovery only for explicit probes; other kernel faults are fatal.
 - Threads have no priorities, no per-thread FPU state, no console
   serialization and no explicit join (see `docs/scheduler.md`).
+- Processes are address-space containers: no user mode, fork/exec, IPC, file
+  descriptors or exit status yet (see `docs/processes.md`).
 - The `tools/ovmf` blobs are unused and can be removed after review.
 
-## M4 remaining stages (3-5) - awaiting authorization
+## M4 remaining stages (4-5) - awaiting authorization
 
-Stages 1-2 are complete (see above). Remaining:
+Stages 1-3 are complete (see above). Remaining:
 
-- **Stage 3 - process infrastructure**: process structures, independent
-  address spaces, resource ownership and cleanup, safe address-space switching.
 - **Stage 4 - system calls**: TSS + IST stacks, SYSCALL/SYSRET entry, a
   documented ABI, argument and user-pointer validation.
 - **Stage 5 - ELF64 loading and user mode**: validated loader, segment

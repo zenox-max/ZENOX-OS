@@ -6,15 +6,15 @@
 extern "C" {
 #endif
 
-/* Initializes the first virtio-blk PCI device and registers it with the block
- * layer. Returns true when a device was found and is usable. */
-bool     virtio_blk_init(void);
-bool     virtio_blk_present(void);
-uint16_t virtio_blk_queue_size(void);
-uint64_t virtio_blk_features(void);
-uint64_t virtio_blk_capacity_sectors(void);
-uint64_t virtio_blk_timeouts(void);
-const char *virtio_blk_error(void);
+/* Initializes every supported virtio-blk PCI device (up to the internal
+ * limit) and registers each with the block layer. Returns the device count. */
+uint32_t virtio_blk_init(void);
+uint32_t virtio_blk_count(void);
+bool     virtio_blk_present(uint32_t index);
+uint16_t virtio_blk_queue_size(uint32_t index);
+uint64_t virtio_blk_features(uint32_t index);
+uint64_t virtio_blk_timeouts(uint32_t index);
+const char *virtio_blk_error(uint32_t index);
 
 #ifdef __cplusplus
 }

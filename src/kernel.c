@@ -17,6 +17,8 @@
 #include "pci.h"
 #include "block.h"
 #include "virtio_blk.h"
+#include "vfs.h"
+#include "fat.h"
 #include "syscall.h"
 #include "timer.h"
 #include "keyboard.h"
@@ -127,6 +129,8 @@ void kernel_main(const boot_info_t *info)
 
     pci_init();
     block_init();
+    vfs_init();
+    (void)fat_register();
 
     if (apic_init(acpi_get())) {
         boot_ok("APIC: xAPIC + IOAPIC online, 8259 PIC masked");
@@ -157,14 +161,16 @@ void kernel_main(const boot_info_t *info)
     irq_unmask_isa(1);
     irq_unmask_isa(4);
 
-    if (virtio_blk_init()) {
+    uint32_t disks = virtio_blk_init();
+    if (disks > 0) {
         ksnprintf(line, sizeof(line),
-                  "storage: virtio-blk %llu sectors (%llu MiB), queue %u, VIRTIO 1.0 over PCI MMIO",
-                  (unsigned long long)virtio_blk_capacity_sectors(),
-                  (unsigned long long)(virtio_blk_capacity_sectors() * 512u >> 20),
-                  (unsigned)virtio_blk_queue_size());
+                  "storage: %u virtio-blk device(s), first %llu sectors (%llu MiB), queue %u, VIRTIO 1.0 over PCI MMIO",
+                  (unsigned)disks,
+                  (unsigned long long)(block_get(0) ? block_get(0)->sector_count : 0),
+                  (unsigned long long)(block_get(0) ? (block_get(0)->sector_count * 512u >> 20) : 0),
+                  (unsigned)virtio_blk_queue_size(0));
     } else {
-        ksnprintf(line, sizeof(line), "storage: no virtio-blk device (%s)", virtio_blk_error());
+        ksnprintf(line, sizeof(line), "storage: no virtio-blk device (%s)", virtio_blk_error(0));
     }
     boot_ok(line);
 

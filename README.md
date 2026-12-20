@@ -15,22 +15,23 @@ and is not in this repository yet.
 Verified on this machine (QEMU + OVMF, q35):
 
 - Boots from a FAT ESP directory **and** from a generated UEFI ISO.
-- Boot integration test: **21/21 checks passed** at 256 MiB, 2048 MiB and
+- Boot integration test: **22/22 checks passed** at 256 MiB, 2048 MiB and
   5120 MiB, with SMP topology and `-cpu max` variants.
-- Kernel self-tests: **30/30 passed** (including ring-3 user processes,
-  simultaneous process execution, syscall fuzzing, stress and soak tests, the
-  ELF64 loader, process isolation, threads, preemption, ACPI, APIC, paging and
-  protection).
+- Kernel self-tests: **33/33 passed** (including ring-3 user processes,
+  preemption, stress/soak, ACPI, APIC, paging, protection, virtio-blk,
+  GPT/MBR partitions, VFS and read-only FAT12/16/32).
 - 4-level paging with W^X kernel protection, NX, and guarded kernel stacks.
 - ACPI table discovery (FADT/MADT/HPET), LAPIC + IOAPIC interrupt routing with
   a documented 8259 PIC fallback, an APIC timer tick, preemptive kernel
   threads with sleep/wait queues/mutexes, private process address spaces, and
   ring-3 user processes loaded from a static ELF64.
+- Block storage: PCI enumeration, a virtio-blk driver, GPT/MBR partition
+  parsing, a VFS core and a read-only FAT12/16/32 driver.
 - Interactive shell with line editing, history, tab completion and 20 commands:
   `help about clear cpu date echo logo mem memmap acpi irq cpus threads procs block pci poweroff reboot selftest uptime`.
 - Block storage: PCI enumeration and a virtio-blk driver over the modern
   virtio-pci MMIO interface, with a generic validated block layer.
-- Not yet present: filesystems, networking, desktop.
+- Not yet present: file syscalls, networking, desktop.
 
 See [PROJECT_STATUS.md](PROJECT_STATUS.md) for the detailed, evidence-based
 status.
@@ -114,6 +115,9 @@ build.ps1, run.ps1   build and run entry points
 - [docs/stage6-verification.md](docs/stage6-verification.md) - M4 verification, stress/soak evidence and release audit.
 - [docs/storage-architecture.md](docs/storage-architecture.md) - block layer API and driver model.
 - [docs/virtio-blk.md](docs/virtio-blk.md) - virtio-blk transport, DMA safety and disk workflow.
+- [docs/partition-management.md](docs/partition-management.md) - GPT/MBR parsing and bounded partition devices.
+- [docs/vfs-architecture.md](docs/vfs-architecture.md) - VFS object model, mounts and path resolution.
+- [docs/fat-filesystem.md](docs/fat-filesystem.md) - read-only FAT12/16/32 driver.
 - [docs/smp.md](docs/smp.md) - processor discovery and parked-AP policy.
 - [docs/cpp-freestanding-plan.md](docs/cpp-freestanding-plan.md) - decisions for the C++ foundation.
 - [docs/skills-library.md](docs/skills-library.md) - the project's OpenCode skills.

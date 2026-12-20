@@ -1,0 +1,112 @@
+# ZenoxOS FAT Filesystem (Read-Only)
+
+Status: M5 Stage 2. Implemented in `src/fat.c`, registered with the VFS as
+`"fat"`. Writes are not supported in this stage.
+
+## Supported variants
+
+FAT12, FAT16 and FAT32 are detected from the BPB geometry, not from a label.
+exFAT is not supported. Only 512-byte-to-4096-byte sectors matching the block
+device's sector size are accepted.
+
+## Boot sector / BPB validation
+
+Before any cluster is touched:
+
+- `bytes_per_sector` is a power of two, 512..4096, and equals the block
+  device's sector size;
+- `sectors_per_cluster` is a power of two, 1..128, and the cluster is at most
+  64 KiB;
+- `reserved_sectors >= 1`, `num_fats` 1..4;
+- total sectors (16- or 32-bit field) is non-zero and fits in the partition;
+- FAT size (16- or 32-bit field) is non-zero;
+- `data_offset = reserved + fats*fat_size + root_dir_sectors` is inside the
+  volume;
+- the derived cluster count is 1..0x0FFFFFF5;
+- FAT32 claim (`fat16 == 0 && root_entries == 0`) requires a non-zero 32-bit FAT
+  size, `root_cluster` inside the volume, and **at least 65,525 clusters**;
+  otherwise the volume must have fewer than 65,525 clusters and is FAT12
+  (< 4085) or FAT16;
+- the FAT itself is large enough for `cluster_count + 2` entries.
+
+A volume whose BPB claims a type inconsistent with its geometry is rejected.
+
+## Layout math
+
+```
+root_dir_sectors = ceil(root_entries * 32 / bytes_per_sector)
+data_offset      = reserved + num_fats * fat_size + root_dir_sectors
+cluster_count    = (total_sectors - data_offset) / sectors_per_cluster
+cluster N sector = data_offset + (N - 2) * sectors_per_cluster
+```
+
+All arithmetic is 64-bit; the cluster number is range-checked (2..count+1)
+before any sector is computed.
+
+## FAT chain handling
+
+- FAT12 entries are 12-bit (possibly spanning a sector boundary), FAT16 16-bit,
+  FAT32 28-bit (`& 0x0FFFFFFF`).
+- End-of-chain markers: `>= 0xFF8` / `>= 0xFFF8` / `>= 0x0FFFFFF8`.
+- Values 0 (free), 1 (reserved), out-of-range, or bad-cluster markers are
+  invalid and abort the operation.
+- File chains are checked before reading with Floyd cycle detection and a
+  length bound (expected clusters + 64). Directory chains are bounded to 512
+  clusters and 8192 entries and validate every link, so cycles terminate in an
+  error.
+
+## Directories and names
+
+- The fixed root directory area is used for FAT12/16; FAT32 uses the root
+  cluster chain. Subdirectories always use cluster chains.
+- Entry parsing stops at the `0x00` terminator, skips deleted (`0xE5`) and
+  volume-label entries, and caps the total entries.
+- Short 8.3 names are reconstructed with the NT lowercase flags; `.` and `..`
+  are skipped; `0x05` is translated back to `0xE5`.
+- Long file names: each LFN entry is validated for sequence number, reverse
+  order, last-entry flag and the short-name checksum. A malformed sequence or
+  a name longer than the VFS limit rejects the directory with an error rather
+  than returning a wrong name.
+- Lookup is case-insensitive (FAT semantics).
+- `readdir` is index-based over visible entries.
+
+## File reads
+
+- Rejects directories and validates the chain first.
+- Seeks to the file position by walking `pos / cluster_size` clusters.
+- Copies sector by sector, bounded by the file size from the directory entry,
+  so a corrupt size or chain cannot read past the recorded length.
+- Empty files return zero bytes immediately.
+
+## Mount behavior
+
+`fat_mount` is called by the VFS with a block device (typically a partition
+view). It reads sector 0, validates the BPB, allocates `fat_fs_t`, and creates
+the root inode (cluster 0 for FAT12/16, `root_cluster` for FAT32). Any
+validation failure returns `VFS_EIO` and frees the private data. `unmount`
+frees it.
+
+## Error behavior
+
+All malformed metadata paths return `VFS_EIO` after validation has determined
+the structure is inconsistent; they never return partial or guessed data.
+A failed lookup returns `VFS_ENOENT`.
+
+## Testing
+
+`VFS + FAT12/16/32` self-test mounts one volume of each type and verifies:
+8.3 names, long names, nested directories, empty files, multi-cluster files
+with a deterministic pattern, directory listings, missing files, and
+rejection or read failure for a cyclic chain, an out-of-range cluster and a
+malformed BPB. Verified in all six boot configurations.
+
+## Known limitations
+
+- Read-only: no writes, no file creation, no FSInfo updates.
+- No exFAT, no FAT64, no mirroring awareness (both FAT copies are assumed
+  identical).
+- Cluster size up to 64 KiB, no defragmentation, no bad-cluster remapping.
+- Timestamps, attributes (hidden/system/read-only) and permissions are not
+  exposed through the VFS yet.
+- One-sector FAT cache; large directories are re-walked per index.
+- No caching of file contents.

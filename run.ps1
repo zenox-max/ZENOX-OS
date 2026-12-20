@@ -77,9 +77,9 @@ if ($Iso) {
 }
 
 if (-not $NoDisk) {
+    $Python = (Get-Command python -ErrorAction SilentlyContinue).Source
     $DiskImage = Join-Path $BuildDir 'test-disk.img'
     if ($FreshDisk -or -not (Test-Path $DiskImage)) {
-        $Python = (Get-Command python -ErrorAction SilentlyContinue).Source
         if (-not $Python) { throw 'python is required to initialize the test disk image' }
         Write-Host "Blank-disk initialization: creating $DiskImage"
         & $Python (Join-Path $Root 'tools\make_disk.py') --output $DiskImage --force
@@ -89,6 +89,24 @@ if (-not $NoDisk) {
     }
     $QemuArgs += @('-drive', "if=none,id=disk0,file=$DiskImage,format=raw",
                    '-device', 'virtio-blk-pci,drive=disk0')
+
+    # Filesystem fixtures (reused unchanged if already generated).
+    $FsImages = @('test-gpt.img', 'test-mbr.img', 'test-vectors.img')
+    if (-not (Test-Path (Join-Path $BuildDir 'test-gpt.img'))) {
+        if (-not $Python) { throw 'python is required to generate the filesystem fixtures' }
+        Write-Host "Generating filesystem fixtures ..."
+        & $Python (Join-Path $Root 'tools\make_fs_images.py')
+        if ($LASTEXITCODE -ne 0) { throw 'Filesystem fixture generation failed' }
+    } else {
+        Write-Host "Attaching existing filesystem fixtures unchanged."
+    }
+    $diskIndex = 1
+    foreach ($img in $FsImages) {
+        $path = Join-Path $BuildDir $img
+        $QemuArgs += @('-drive', "if=none,id=disk${diskIndex},file=$path,format=raw",
+                       '-device', "virtio-blk-pci,drive=disk${diskIndex}")
+        $diskIndex++
+    }
 }
 if ($Headless) {
     $QemuArgs += @('-display', 'none')

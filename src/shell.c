@@ -15,6 +15,8 @@
 #include "block.h"
 #include "virtio_blk.h"
 #include "pci.h"
+#include "partition.h"
+#include "vfs.h"
 #include "syscall.h"
 #include "timer.h"
 #include "cpu.h"
@@ -565,10 +567,10 @@ static int cmd_block(int argc, char **argv)
                 (unsigned long long)(dev->sector_count * dev->sector_size >> 20),
                 dev->read_only ? "  read-only" : "");
     }
-    kprintf("  virtio-blk : %s, queue %u, features 0x%llx, timeouts %llu\n",
-            virtio_blk_present() ? "present" : "absent",
-            (unsigned)virtio_blk_queue_size(), (unsigned long long)virtio_blk_features(),
-            (unsigned long long)virtio_blk_timeouts());
+    kprintf("  virtio-blk : %u device(s), queue %u, features 0x%llx, timeouts %llu\n",
+            (unsigned)virtio_blk_count(), (unsigned)virtio_blk_queue_size(0),
+            (unsigned long long)virtio_blk_features(0),
+            (unsigned long long)virtio_blk_timeouts(0));
     kprintf("  I/O        : %llu requests, %llu bytes, %llu device errors, %llu rejected\n",
             (unsigned long long)block_requests(), (unsigned long long)block_bytes(),
             (unsigned long long)block_errors(), (unsigned long long)block_rejected());
@@ -2204,7 +2206,7 @@ static void test_soak(void)
     uint32_t samples = 0;
     uint64_t min_free = ~0ull;
 
-    while (timer_ticks() - start < 200u && spawned < 60u) { /* up to 2 s */
+    while (spawned < 24u && timer_ticks() - start < 400u) { /* until 24 spawns or 4 s */
         for (int k = 0; k < 2; k++) {
             const uint32_t sel = (spawned + (uint32_t)k) % 4u;
             const uint32_t mode = sel == 0u ? 0u : (sel == 1u ? 1u : 5u);
@@ -2356,6 +2358,314 @@ static void test_storage(void)
     test_report(fails == 0, "block storage + virtio-blk", detail);
 }
 
+#define FIXTURE_CASE_SECTORS 128
+
+static void test_partition(void)
+{
+    unsigned fails = 0;
+    partition_table_t table;
+
+    block_device_t *gpt = block_get(1);
+    block_device_t *mbr = block_get(2);
+    block_device_t *vec = block_get(3);
+    if (!gpt || !mbr || !vec) {
+        test_report(false, "partition tables", "fixture disks are missing");
+        return;
+    }
+
+    /* Valid GPT with three FAT partitions. */
+    int rc = partition_scan(gpt, &table);
+    if (rc != PART_OK) {
+        fails |= 1u << 0;
+    } else {
+        if (table.scheme != PART_SCHEME_GPT) fails |= 1u << 1;
+        if (table.count != 3) fails |= 1u << 2;
+        if (!table.gpt_primary_ok || !table.gpt_backup_ok || table.gpt_inconsistent) fails |= 1u << 3;
+        for (uint32_t i = 0; i < table.count; i++) {
+            uint8_t bpb[512];
+            if (block_read(&table.parts[i].dev, 0, 1, bpb) != BLOCK_OK ||
+                bpb[510] != 0x55 || bpb[511] != 0xAA) {
+                fails |= 1u << 4; /* bounded child reads the FAT BPB */
+            }
+        }
+        /* Boundary enforcement on the first partition view. */
+        uint8_t bpb[512];
+        if (block_read(&table.parts[0].dev, table.parts[0].sector_count, 1, bpb) == BLOCK_OK) fails |= 1u << 5;
+        if (block_read(&table.parts[0].dev, ~0ull, 1, bpb) == BLOCK_OK) fails |= 1u << 5;
+        if (block_read(&table.parts[0].dev, table.parts[0].sector_count - 1, 1, bpb) != BLOCK_OK) fails |= 1u << 5;
+    }
+
+    /* Valid MBR with two partitions. */
+    partition_table_t mt;
+    rc = partition_scan(mbr, &mt);
+    if (rc != PART_OK || mt.scheme != PART_SCHEME_MBR || mt.count != 2) {
+        fails |= 1u << 6;
+    }
+
+    /* Corrupt vectors: fixed case indices, see tools/make_fs_images.py. */
+    static const struct {
+        uint32_t index;
+        int expected;
+    } cases[] = {
+        { 0, PART_ERR_CRC },        /* both header CRCs corrupted  */
+        { 1, PART_ERR_CRC },        /* both entry arrays corrupted  */
+        { 2, PART_ERR_OVERLAP },
+        { 3, PART_ERR_RANGE },
+        { 4, PART_ERR_SIGNATURE },
+        { 5, PART_ERR_RANGE },
+        { 6, PART_ERR_OVERLAP },    /* MBR */
+        { 7, PART_ERR_RANGE },      /* MBR */
+        { 8, PART_ERR_SIGNATURE },  /* MBR */
+    };
+    for (uint32_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        partition_t view;
+        partition_view_init(&view, vec, (uint64_t)cases[i].index * FIXTURE_CASE_SECTORS,
+                            FIXTURE_CASE_SECTORS);
+        partition_table_t t;
+        int got = partition_scan(&view.dev, &t);
+        if (got != cases[i].expected) {
+            fails |= 1u << 7;
+        }
+    }
+
+    /* Primary GPT corrupt, backup valid: scan must succeed via the backup. */
+    {
+        partition_t view;
+        partition_view_init(&view, vec, 12ull * FIXTURE_CASE_SECTORS, FIXTURE_CASE_SECTORS);
+        partition_table_t t;
+        if (partition_scan(&view.dev, &t) != PART_OK || t.gpt_primary_ok || !t.gpt_backup_ok) {
+            fails |= 1u << 8;
+        }
+    }
+    /* Primary and backup disagree: primary wins, inconsistency reported. */
+    {
+        partition_t view;
+        partition_view_init(&view, vec, 13ull * FIXTURE_CASE_SECTORS, FIXTURE_CASE_SECTORS);
+        partition_table_t t;
+        if (partition_scan(&view.dev, &t) != PART_OK || !t.gpt_inconsistent) {
+            fails |= 1u << 9;
+        }
+    }
+
+    char detail[160];
+    if (fails == 0) {
+        ksnprintf(detail, sizeof(detail),
+                  "GPT 3 partitions (primary+backup), MBR 2 partitions, bounded views enforced, 9 corrupt tables rejected, backup fallback and inconsistency detected");
+    } else {
+        ksnprintf(detail, sizeof(detail), "failure bitmask 0x%x (gpt %s)", fails,
+                  partition_error_name(rc));
+    }
+    test_report(fails == 0, "partition tables (GPT/MBR)", detail);
+}
+
+static void fs_join(char *out, size_t cap, const char *root, const char *name)
+{
+    if (strcmp(root, "/") == 0) {
+        ksnprintf(out, cap, "/%s", name);
+    } else {
+        ksnprintf(out, cap, "%s/%s", root, name);
+    }
+}
+
+static int fs_read_file(const char *path, uint8_t *buf, size_t cap, size_t *out_len)
+{
+    vfs_file_t *file = NULL;
+    int rc = vfs_open(path, &file);
+    if (rc != VFS_OK) {
+        return rc;
+    }
+    size_t total = 0;
+    for (;;) {
+        size_t done = 0;
+        rc = vfs_read(file, buf + total, cap - total, &done);
+        if (rc != VFS_OK) {
+            vfs_close(file);
+            return rc;
+        }
+        total += done;
+        if (done == 0 || total >= cap) {
+            break;
+        }
+    }
+    vfs_close(file);
+    *out_len = total;
+    return VFS_OK;
+}
+
+static unsigned fat_check_tree(const char *root, int kind)
+{
+    unsigned fails = 0;
+    uint8_t buf[8192];
+    size_t len = 0;
+    char path[128];
+    char expect[32];
+
+    /* 8.3 file. */
+    ksnprintf(expect, sizeof(expect), "Hello from FAT%d!\n", kind);
+    fs_join(path, sizeof(path), root, "HELLO.TXT");
+    if (fs_read_file(path, buf, sizeof(buf), &len) != VFS_OK ||
+        len != strlen(expect) || memcmp(buf, expect, len) != 0) {
+        fails |= 1u << 0;
+    }
+
+    /* Nested directory. */
+    ksnprintf(expect, sizeof(expect), "nested %d\n", kind);
+    fs_join(path, sizeof(path), root, "DIR1");
+    char nested[160];
+    ksnprintf(nested, sizeof(nested), "%s/NESTED.TXT", path);
+    if (fs_read_file(nested, buf, sizeof(buf), &len) != VFS_OK ||
+        len != strlen(expect) || memcmp(buf, expect, len) != 0) {
+        fails |= 1u << 1;
+    }
+
+    /* Empty file. */
+    fs_join(path, sizeof(path), root, "EMPTY.TXT");
+    if (fs_read_file(path, buf, sizeof(buf), &len) != VFS_OK || len != 0) {
+        fails |= 1u << 2;
+    }
+
+    /* Long file name. */
+    ksnprintf(expect, sizeof(expect), "long %d\n", kind);
+    fs_join(path, sizeof(path), root, "A Long File Name.txt");
+    if (fs_read_file(path, buf, sizeof(buf), &len) != VFS_OK ||
+        len != strlen(expect) || memcmp(buf, expect, len) != 0) {
+        fails |= 1u << 3;
+    }
+
+    /* Multi-cluster file with a deterministic pattern. */
+    fs_join(path, sizeof(path), root, "BIG.BIN");
+    if (fs_read_file(path, buf, sizeof(buf), &len) != VFS_OK || len != 5000) {
+        fails |= 1u << 4;
+    } else {
+        for (size_t i = 0; i < len; i++) {
+            if (buf[i] != (uint8_t)((i * 7 + 3) & 0xFF)) {
+                fails |= 1u << 4;
+                break;
+            }
+        }
+    }
+
+    /* Directory listing is bounded and reports entries. */
+    uint32_t count = 0;
+    while (count < 32) {
+        char name[VFS_NAME_MAX];
+        uint32_t mode = 0;
+        uint64_t ino = 0;
+        fs_join(path, sizeof(path), root, "");
+        if (vfs_readdir(path, count, name, sizeof(name), &mode, &ino) != VFS_OK) {
+            break;
+        }
+        count++;
+    }
+    if (count < 5) fails |= 1u << 5;
+
+    /* Missing file. */
+    fs_join(path, sizeof(path), root, "NO_SUCH_FILE.TXT");
+    if (vfs_open(path, NULL) == VFS_OK) {
+        fails |= 1u << 6;
+    }
+    return fails;
+}
+
+static void test_fs(void)
+{
+    unsigned fails = 0;
+    partition_table_t gpt;
+    vfs_stat_t st;
+
+    if (partition_scan(block_get(1), &gpt) != PART_OK || gpt.count < 3) {
+        test_report(false, "VFS + FAT12/16/32", "GPT fixture unusable");
+        return;
+    }
+
+    /* Registration errors. */
+    if (vfs_mount(&gpt.parts[1].dev, "/", "nofs") != VFS_ENOSYS) fails |= 1u << 0;
+    /* Mounting the raw pattern disk must fail cleanly (invalid BPB). */
+    if (block_get(0) && vfs_mount(block_get(0), "/raw", "fat") == VFS_OK) fails |= 1u << 0;
+
+    if (vfs_mount(&gpt.parts[1].dev, "/", "fat") != VFS_OK) {
+        test_report(false, "VFS + FAT12/16/32", "cannot mount the FAT16 root");
+        return;
+    }
+    if (vfs_mount(&gpt.parts[0].dev, "/f12", "fat") != VFS_OK) fails |= 1u << 1;
+    if (vfs_mount(&gpt.parts[2].dev, "/mnt", "fat") != VFS_OK) fails |= 1u << 1;
+
+    /* Root and metadata. */
+    if (vfs_stat("/", &st) != VFS_OK || (st.mode & VFS_MODE_DIR) == 0) fails |= 1u << 2;
+    if (vfs_stat("/HELLO.TXT", &st) != VFS_OK || (st.mode & VFS_MODE_FILE) == 0 || st.size != 18) {
+        fails |= 1u << 2;
+    }
+    /* Case-insensitive lookup. */
+    if (vfs_stat("/hello.txt", &st) != VFS_OK) fails |= 1u << 2;
+
+    /* Invalid paths and missing entries. */
+    if (vfs_stat("relative/path", &st) != VFS_EINVAL) fails |= 1u << 3;
+    if (vfs_stat("", &st) != VFS_EINVAL) fails |= 1u << 3;
+    if (vfs_stat("/does-not-exist", &st) != VFS_ENOENT) fails |= 1u << 3;
+    if (vfs_stat("/HELLO.TXT/x", &st) != VFS_ENOTDIR) fails |= 1u << 3;
+
+    /* File tree checks for all three FAT variants. */
+    const unsigned tree_fails =
+        fat_check_tree("/", 16) | (fat_check_tree("/f12", 12) << 4) | (fat_check_tree("/mnt", 32) << 8);
+    if (tree_fails != 0) fails |= 1u << 4;
+
+    /* Unmount safety: an open file blocks unmount, the root always does. */
+    vfs_file_t *file = NULL;
+    if (vfs_open("/mnt/HELLO.TXT", &file) != VFS_OK) fails |= 1u << 5;
+    if (vfs_unmount("/mnt") != VFS_EBUSY) fails |= 1u << 5;
+    if (file) vfs_close(file);
+    if (vfs_unmount("/mnt") != VFS_OK) fails |= 1u << 5;
+    if (vfs_unmount("/mnt") != VFS_ENOENT) fails |= 1u << 5;
+    if (vfs_unmount("/") != VFS_EBUSY) fails |= 1u << 5;
+
+    /* Malformed FAT images: cyclic chain, bad cluster, broken BPB. */
+    block_device_t *vec = block_get(3);
+    if (vec) {
+        /* Case 9: cyclic chain */
+        partition_t view;
+        partition_view_init(&view, vec, 9ull * FIXTURE_CASE_SECTORS, FIXTURE_CASE_SECTORS);
+        if (vfs_mount(&view.dev, "/bad", "fat") == VFS_OK) {
+            uint8_t tmp[600];
+            size_t got = 0;
+            if (fs_read_file("/bad/CYCLE.TXT", tmp, sizeof(tmp), &got) == VFS_OK) fails |= 1u << 6;
+            (void)vfs_unmount("/bad");
+        } else {
+            fails |= 1u << 6;
+        }
+        /* Case 10: out-of-range cluster */
+        partition_view_init(&view, vec, 10ull * FIXTURE_CASE_SECTORS, FIXTURE_CASE_SECTORS);
+        if (vfs_mount(&view.dev, "/bad", "fat") == VFS_OK) {
+            uint8_t tmp[600];
+            size_t got = 0;
+            if (fs_read_file("/bad/BAD.TXT", tmp, sizeof(tmp), &got) == VFS_OK) fails |= 1u << 7;
+            (void)vfs_unmount("/bad");
+        } else {
+            fails |= 1u << 7;
+        }
+        /* Case 11: malformed BPB must not mount */
+        partition_view_init(&view, vec, 11ull * FIXTURE_CASE_SECTORS, FIXTURE_CASE_SECTORS);
+        if (vfs_mount(&view.dev, "/bad", "fat") == VFS_OK) {
+            fails |= 1u << 8;
+            (void)vfs_unmount("/bad");
+        }
+    } else {
+        fails |= 1u << 6;
+    }
+
+    /* Leave only the root mount: it can never be unmounted. */
+    (void)vfs_unmount("/f12");
+    if (vfs_mount_count() != 1) fails |= 1u << 9;
+
+    char detail[180];
+    if (fails == 0) {
+        ksnprintf(detail, sizeof(detail),
+                  "FAT12/16/32 mounted, 8.3 + LFN + nested + empty + multi-cluster reads, bad images rejected, unmount safe");
+    } else {
+        ksnprintf(detail, sizeof(detail), "failure bitmask 0x%x", fails);
+    }
+    test_report(fails == 0, "VFS + FAT12/16/32", detail);
+}
+
 static int cmd_selftest(int argc, char **argv)
 {
     (void)argc;
@@ -2398,6 +2708,8 @@ static int cmd_selftest(int argc, char **argv)
     test_stress();
     test_soak();
     test_storage();
+    test_partition();
+    test_fs();
 
     int cpp_failures = cpp_selftest();
     char cpp_detail[64];

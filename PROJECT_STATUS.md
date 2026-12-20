@@ -18,7 +18,7 @@ Last updated: 2026-12-20
 - **M2 - paging and memory protection**: complete.
 - **M3 - platform and interrupt-controller modernization**: complete.
 - **M4 - execution model**: **complete** (kernel threads, preemptive scheduler, processes and address spaces, syscalls and privilege infrastructure, ELF loading and ring-3 user mode, Stage 6 verification).
-- **M5 - storage**: **Stage 1 complete** (block layer and virtio-blk driver); later stages awaiting authorization.
+- **M5 - storage**: **Stage 2 complete** (block layer + virtio-blk, GPT/MBR partitions, VFS core and read-only FAT12/16/32); later stages awaiting authorization.
 
 ## M3 summary
 
@@ -93,26 +93,45 @@ Last updated: 2026-12-20
   unchanged ESP/ISO workflows.
 - Documented in `docs/storage-architecture.md` and `docs/virtio-blk.md`.
 
+## M5 Stage 2 summary
+
+- **Partition layer** (`src/partition.c/.h`): GPT with full header/entry CRC,
+  range and overlap validation and primary/backup behavior; MBR with
+  protective-entry detection, range/overlap validation and extended-partition
+  detection; bounded child block devices that cannot reach adjacent
+  partitions.
+- **VFS core** (`src/vfs.c/.h`): inode/dentry/file/superblock/mount objects,
+  filesystem registration, mount/unmount with safety rules, longest-prefix
+  mount lookup, path resolution with dentry caching, metadata and read-only
+  file operations.
+- **FAT driver** (`src/fat.c/.h`): read-only FAT12/16/32 with BPB validation
+  against the derived cluster count, bounded and cycle-checked chains, 8.3 and
+  validated long names, directory listing and multi-cluster file reads.
+- **Fixtures** (`tools/make_fs_images.py`): deterministic GPT, MBR and
+  corruption-vector images with FAT12/16/32 file trees.
+- Documented in `docs/partition-management.md`, `docs/vfs-architecture.md` and
+  `docs/fat-filesystem.md`.
+
 ## Build status
 
 - `.\build.ps1` - **passing**. Produces
-  `build/esp/EFI/BOOT/BOOTX64.EFI` (134,656 bytes, PE32+, EFI application,
+  `build/esp/EFI/BOOT/BOOTX64.EFI` (152,576 bytes, PE32+, EFI application,
   entry `efi_entry`), `build/user/hello.elf` (13,040-byte user program) and
-  `build/zenox.iso` (8,577,024 bytes).
+  `build/zenox.iso` (8,595,456 bytes).
 - Toolchain: Clang 23.1.7, NASM 3.02, lld-link 23.1.7, QEMU 11.2.0, Python 3.15.
 
 ## Test results (verified)
 
 | Configuration | Result |
 |---|---|
-| ESP, 256 MiB | **22/22 boot checks**, 31/31 self-tests |
-| ISO, 256 MiB | **22/22 boot checks**, 31/31 self-tests |
-| ESP, 2048 MiB | **22/22 boot checks**, 31/31 self-tests |
-| ESP, 5120 MiB (RAM above 4 GiB) | **22/22 boot checks**, 31/31 self-tests |
-| ESP, `-smp 2` | **22/22 boot checks**, 31/31 self-tests |
-| ESP, `-cpu max` | **22/22 boot checks**, 31/31 self-tests |
+| ESP, 256 MiB | **22/22 boot checks**, 33/33 self-tests |
+| ISO, 256 MiB | **22/22 boot checks**, 33/33 self-tests |
+| ESP, 2048 MiB | **22/22 boot checks**, 33/33 self-tests |
+| ESP, 5120 MiB (RAM above 4 GiB) | **22/22 boot checks**, 33/33 self-tests |
+| ESP, `-smp 2` | **22/22 boot checks**, 33/33 self-tests |
+| ESP, `-cpu max` | **22/22 boot checks**, 33/33 self-tests |
 
-The 31 kernel self-test suites include strings, framebuffer, PMM, heap
+The 33 kernel self-test suites include strings, framebuffer, PMM, heap
 (slab/large/aligned/free/reuse/double-free), IDT (256 gates), timer rate
 accuracy (APIC vs PIT), RTC, CPUID/TSC, COM1/i8042, paging, protection and
 fault recovery, ACPI, APIC + vector registry, SMP topology, kernel threads,
@@ -120,8 +139,8 @@ preemptive round-robin, sleep/wake, mutex, wait queue/lost wakeup, process
 isolation, TSS + IST privilege infrastructure, system calls + user pointers,
 ELF64 loader + validation, ring-3 user mode + process lifecycle, simultaneous
 user processes, syscall fuzzing, privilege/return-context validation, process
-lifecycle stress, concurrency soak, block storage + virtio-blk, and the C++
-runtime.
+lifecycle stress, concurrency soak, block storage + virtio-blk, partition tables (GPT/MBR), VFS + FAT12/16/32,
+and the C++ runtime.
 
 ## Verified limitations
 
@@ -207,6 +226,23 @@ panic path de-duplicated on serial.
 - The block test detail labelled deliberately rejected requests as "errors";
   the block layer now accounts rejected requests separately from device errors.
 
+**M5 stage 2**:
+
+- The virtio driver was capped at two devices; raised to four so the raw,
+  GPT, MBR and corruption-vector disks can all be attached.
+- GPT header CRC32 was computed over the parsed struct copy instead of the
+  sector buffer, so every valid GPT was rejected.
+- Fixture bug: GPT entries were written through bytearray slices (copies), so
+  the table was empty although its CRC was valid.
+- Fixture bug: FAT32 BPB fields were overwritten by the FAT12/16 extended-BPB
+  layout.
+- Fixture bug: the "inconsistent backup" case was actually invalid; both GPT
+  copies are now individually valid but disagree.
+- Fixture bugs: short-name/LFN generation for `.`/`..` and LFN detection.
+- Test bug: the VFS test expected the root mount to be unmountable.
+- Test robustness: the soak's time-boxed loop was timing-sensitive; it now
+  targets a spawn count with a generous bound.
+
 ## Other known limitations
 
 - Identity-mapped kernel only; no per-process address spaces, user mode or
@@ -218,9 +254,13 @@ panic path de-duplicated on serial.
   serialization and no explicit join (see `docs/scheduler.md`).
 - Processes are address-space containers: no user mode, fork/exec, IPC, file
   descriptors or exit status yet (see `docs/processes.md`).
-- Storage: no partition table, VFS or filesystem yet; one in-flight request,
-  no flush/barrier, polled completions, modern virtio-pci only (see
-  `docs/storage-architecture.md`, `docs/virtio-blk.md`).
+- Storage: one in-flight request, no flush/barrier, polled completions, modern
+  virtio-pci only (see `docs/storage-architecture.md`, `docs/virtio-blk.md`).
+- Partitions: no extended-MBR (EBR) chain, no table creation/resizing.
+- VFS/FAT: read-only, no permissions/symlinks/timestamps, dentries are only
+  reclaimed on unmount, no VFS lock (single-threaded use), FAT writes and file
+  syscalls are not implemented yet (see `docs/vfs-architecture.md`,
+  `docs/fat-filesystem.md`).
 - Syscalls: no file-descriptor table, no blocking I/O, and user-pointer
   validation assumes the address space is not concurrently modified. No
   `swapgs` or per-CPU GS yet (see `docs/syscalls.md`, `docs/cpu-privileges.md`).
@@ -239,20 +279,26 @@ validation, process lifecycle stress, concurrency soak), fixed test and user
 program defects, and produced the release audit. Full evidence is in
 `docs/stage6-verification.md`.
 
-## M5 Stage 2 - proposed, awaiting authorization
+## M5 Stage 3 - proposed, awaiting authorization
 
-M5 Stage 1 (block layer + virtio-blk) is complete. Proposed Stage 2:
+M5 Stage 2 (partitions, VFS core, read-only FAT) is complete. Proposed
+Stage 3:
 
-1. GPT and MBR partition parsing over the block layer, with strict bounds
-   checks on untrusted on-disk structures.
-2. VFS core: inode/dentry/file objects, mount table and path resolution.
-3. FAT (12/16/32) read-only driver on a prepared partition image.
-4. Tests: partition discovery, mount, directory listing, file reads,
-   corrupted-image rejection, and the full regression matrix.
+1. **File-descriptor layer**: per-process descriptor table, `vfs_file`
+   ownership, reference counting and close-on-exit cleanup.
+2. **File syscalls**: `open`, `read`, `write`, `close`, `stat`, `seek`,
+   `getdents` with validated user buffers through the existing syscall ABI.
+3. **FAT write support**: cluster allocation, FAT and directory-entry updates,
+   with documented crash-consistency limits (no journal), FSInfo handling and
+   ENOSPC behavior.
+4. **Init user process**: a minimal user program that opens, reads and writes
+   files through syscalls, alongside the kernel shell.
+5. **Tests**: file round trips, descriptor exhaustion, invalid descriptors,
+   partial writes, ENOSPC, persistence across a reboot of the same disk image,
+   and the full regression matrix.
 
-Later M5 stages: FAT writes, file descriptors, file syscalls, and an init user
-process. M5 exit criteria: a user program reads and writes files through
-syscalls and the data survives a reboot.
+Exit criteria for M5 remain: a user program reads and writes files through
+syscalls, and the data survives a reboot.
 
 ## Dependencies
 

@@ -14,9 +14,14 @@
  * Transport: PCI (QEMU q35, virtio-blk-pci). Only the modern (VIRTIO 1.0+)
  * interface is supported; a legacy-only device is rejected. Requests are
  * synchronous: one three-descriptor chain is submitted and the used ring is
- * polled with a timeout. Interrupt delivery is not wired (the device's PCI
- * IRQ stays masked at the I/O APIC), which is documented, not assumed.
+ * polled with a timeout. Interrupt delivery is not wired (the PCI IRQ stays
+ * masked at the I/O APIC); this is documented, not assumed.
+ *
+ * Up to VIRTIO_BLK_MAX devices are supported so the system can have both a
+ * raw test disk and a partitioned fixture disk.
  */
+
+#define VIRTIO_BLK_MAX          4
 
 #define VIRTIO_PCI_CAP_VNDR      0x09
 #define VIRTIO_PCI_CAP_COMMON    1
@@ -92,11 +97,12 @@ typedef struct {
     uint32_t errors;
     uint32_t timeouts;
     const char *error;
+    mutex_t  lock;
     block_device_t block;
 } virtio_blk_t;
 
-static virtio_blk_t g_blk;
-static mutex_t g_lock;
+static virtio_blk_t g_devs[VIRTIO_BLK_MAX];
+static uint32_t g_dev_count;
 
 /* ---------------------------------------------------------------- */
 /* MMIO helpers (little-endian x86)                                  */
@@ -124,33 +130,33 @@ static inline void vwrite64(uint64_t base, uint32_t off, uint64_t v) { *(volatil
 #define VQ_QUEUE_DRIVER       0x28
 #define VQ_QUEUE_DEVICE       0x30
 
-static void status_set(uint8_t bits)
+static void status_set(virtio_blk_t *d, uint8_t bits)
 {
-    vwrite8(g_blk.common, VQ_DEVICE_STATUS,
-            (uint8_t)(vread8(g_blk.common, VQ_DEVICE_STATUS) | bits));
+    vwrite8(d->common, VQ_DEVICE_STATUS,
+            (uint8_t)(vread8(d->common, VQ_DEVICE_STATUS) | bits));
 }
 
-static uint64_t read_device_features(void)
+static uint64_t read_device_features(virtio_blk_t *d)
 {
-    vwrite32(g_blk.common, VQ_DEV_FEATURE_SEL, 0);
-    uint64_t lo = vread32(g_blk.common, VQ_DEV_FEATURE);
-    vwrite32(g_blk.common, VQ_DEV_FEATURE_SEL, 1);
-    uint64_t hi = vread32(g_blk.common, VQ_DEV_FEATURE);
+    vwrite32(d->common, VQ_DEV_FEATURE_SEL, 0);
+    uint64_t lo = vread32(d->common, VQ_DEV_FEATURE);
+    vwrite32(d->common, VQ_DEV_FEATURE_SEL, 1);
+    uint64_t hi = vread32(d->common, VQ_DEV_FEATURE);
     return lo | (hi << 32);
 }
 
-static void write_driver_features(uint64_t features)
+static void write_driver_features(virtio_blk_t *d, uint64_t features)
 {
-    vwrite32(g_blk.common, VQ_DRIVER_FEATURE_SEL, 0);
-    vwrite32(g_blk.common, VQ_DRIVER_FEATURE, (uint32_t)features);
-    vwrite32(g_blk.common, VQ_DRIVER_FEATURE_SEL, 1);
-    vwrite32(g_blk.common, VQ_DRIVER_FEATURE, (uint32_t)(features >> 32));
+    vwrite32(d->common, VQ_DRIVER_FEATURE_SEL, 0);
+    vwrite32(d->common, VQ_DRIVER_FEATURE, (uint32_t)features);
+    vwrite32(d->common, VQ_DRIVER_FEATURE_SEL, 1);
+    vwrite32(d->common, VQ_DRIVER_FEATURE, (uint32_t)(features >> 32));
 }
 
-static void blk_reset(void)
+static void blk_reset(virtio_blk_t *d)
 {
-    vwrite8(g_blk.common, VQ_DEVICE_STATUS, 0);
-    for (int i = 0; i < 100000 && vread8(g_blk.common, VQ_DEVICE_STATUS) != 0; i++) {
+    vwrite8(d->common, VQ_DEVICE_STATUS, 0);
+    for (int i = 0; i < 100000 && vread8(d->common, VQ_DEVICE_STATUS) != 0; i++) {
     }
 }
 
@@ -178,9 +184,8 @@ static bool kernel_buffer_ok(uint64_t addr, uint64_t len)
 static int virtio_blk_request(block_device_t *bdev, uint64_t lba, uint32_t count,
                               void *buffer, uint32_t type)
 {
-    (void)bdev;
-    virtio_blk_t *d = &g_blk;
-    if (!d->present) {
+    virtio_blk_t *d = (virtio_blk_t *)bdev->private_data;
+    if (d == NULL || !d->present) {
         return BLOCK_ENODEV;
     }
     if (count == 0 || count > BLOCK_MAX_SECTORS) {
@@ -196,7 +201,7 @@ static int virtio_blk_request(block_device_t *bdev, uint64_t lba, uint32_t count
 
     const bool locked = sched_started();
     if (locked) {
-        mutex_lock(&g_lock);
+        mutex_lock(&d->lock);
     }
 
     virtio_blk_hdr_t *hdr = (virtio_blk_hdr_t *)(uintptr_t)d->req_phys;
@@ -234,9 +239,9 @@ static int virtio_blk_request(block_device_t *bdev, uint64_t lba, uint32_t count
             d->timeouts++;
             d->errors++;
             d->present = false; /* best-effort recovery: reset and disable */
-            blk_reset();
+            blk_reset(d);
             if (locked) {
-                mutex_unlock(&g_lock);
+                mutex_unlock(&d->lock);
             }
             return BLOCK_ETIMEDOUT;
         }
@@ -256,7 +261,7 @@ static int virtio_blk_request(block_device_t *bdev, uint64_t lba, uint32_t count
     }
     d->requests++;
     if (locked) {
-        mutex_unlock(&g_lock);
+        mutex_unlock(&d->lock);
     }
     return result;
 }
@@ -274,22 +279,13 @@ static int virtio_blk_write(block_device_t *bdev, uint64_t lba, uint32_t count, 
 /* ---------------------------------------------------------------- */
 /* Initialization                                                   */
 /* ---------------------------------------------------------------- */
-bool virtio_blk_init(void)
+static bool virtio_blk_init_one(virtio_blk_t *d, const pci_device_t *pci)
 {
-    memset(&g_blk, 0, sizeof(g_blk));
-    mutex_init(&g_lock);
-
-    const pci_device_t *pci = pci_find(PCI_VENDOR_VIRTIO, PCI_DEV_VIRTIO_BLK_LEGACY, 0);
-    if (!pci) {
-        pci = pci_find(PCI_VENDOR_VIRTIO, PCI_DEV_VIRTIO_BLK_MODERN, 0);
-    }
-    if (!pci) {
-        g_blk.error = "no virtio-blk device";
-        return false;
-    }
-    g_blk.pci = pci;
+    memset(d, 0, sizeof(*d));
+    mutex_init(&d->lock);
+    d->pci = pci;
     if (!pci_enable_device(pci)) {
-        g_blk.error = "cannot enable PCI device";
+        d->error = "cannot enable PCI device";
         return false;
     }
 
@@ -305,29 +301,29 @@ bool virtio_blk_init(void)
              * Type 5 is the config-access region, which we do not use. */
             if (cfg_type >= VIRTIO_PCI_CAP_COMMON && cfg_type <= VIRTIO_PCI_CAP_DEVICE) {
                 if (bar >= 6) {
-                    g_blk.error = "virtio capability has an invalid BAR";
+                    d->error = "virtio capability has an invalid BAR";
                     return false;
                 }
                 if (bar_base[bar] == 0) {
                     if (!pci_map_bar(pci, bar, &bar_base[bar])) {
-                        g_blk.error = "cannot map virtio BAR";
+                        d->error = "cannot map virtio BAR";
                         return false;
                     }
                 }
                 switch (cfg_type) {
                 case VIRTIO_PCI_CAP_COMMON:
-                    g_blk.common = bar_base[bar] + offset;
+                    d->common = bar_base[bar] + offset;
                     break;
                 case VIRTIO_PCI_CAP_NOTIFY:
-                    g_blk.notify = bar_base[bar] + offset;
-                    g_blk.notify_multiplier = pci_config_read32(pci->bus, pci->device, pci->function,
-                                                               (uint8_t)(cap + 16));
+                    d->notify = bar_base[bar] + offset;
+                    d->notify_multiplier = pci_config_read32(pci->bus, pci->device, pci->function,
+                                                            (uint8_t)(cap + 16));
                     break;
                 case VIRTIO_PCI_CAP_ISR:
-                    g_blk.isr = bar_base[bar] + offset;
+                    d->isr = bar_base[bar] + offset;
                     break;
                 case VIRTIO_PCI_CAP_DEVICE:
-                    g_blk.device = bar_base[bar] + offset;
+                    d->device = bar_base[bar] + offset;
                     break;
                 default:
                     break;
@@ -336,86 +332,132 @@ bool virtio_blk_init(void)
         }
         cap = pci_cap_next(pci, cap);
     }
-    if (g_blk.common == 0 || g_blk.notify == 0 || g_blk.device == 0) {
-        g_blk.error = "missing virtio PCI capabilities";
+    if (d->common == 0 || d->notify == 0 || d->device == 0) {
+        d->error = "missing virtio PCI capabilities";
         return false;
     }
 
-    blk_reset();
-    status_set(VIRTIO_STATUS_ACK);
-    status_set(VIRTIO_STATUS_DRIVER);
+    blk_reset(d);
+    status_set(d, VIRTIO_STATUS_ACK);
+    status_set(d, VIRTIO_STATUS_DRIVER);
 
-    const uint64_t features = read_device_features();
-    g_blk.features = features;
+    const uint64_t features = read_device_features(d);
+    d->features = features;
     if ((features & (1ull << VIRTIO_F_VERSION_1)) == 0) {
-        g_blk.error = "legacy-only virtio device (VIRTIO_F_VERSION_1 required)";
+        d->error = "legacy-only virtio device (VIRTIO_F_VERSION_1 required)";
         return false;
     }
-    write_driver_features(1ull << VIRTIO_F_VERSION_1);
-    status_set(VIRTIO_STATUS_FEAT_OK);
-    if ((vread8(g_blk.common, VQ_DEVICE_STATUS) & VIRTIO_STATUS_FEAT_OK) == 0) {
-        g_blk.error = "feature negotiation rejected";
+    write_driver_features(d, 1ull << VIRTIO_F_VERSION_1);
+    status_set(d, VIRTIO_STATUS_FEAT_OK);
+    if ((vread8(d->common, VQ_DEVICE_STATUS) & VIRTIO_STATUS_FEAT_OK) == 0) {
+        d->error = "feature negotiation rejected";
         return false;
     }
 
-    vwrite16(g_blk.common, VQ_QUEUE_SELECT, 0);
-    uint16_t qsize = vread16(g_blk.common, VQ_QUEUE_SIZE);
+    vwrite16(d->common, VQ_QUEUE_SELECT, 0);
+    uint16_t qsize = vread16(d->common, VQ_QUEUE_SIZE);
     if (qsize == 0 || qsize > VIRTIO_BLK_MAX_QUEUE) {
-        g_blk.error = "unsupported queue size";
+        d->error = "unsupported queue size";
         return false;
     }
-    g_blk.queue_size = qsize;
+    d->queue_size = qsize;
 
     const uint64_t desc_bytes = (uint64_t)qsize * sizeof(vring_desc_t);
     const uint64_t avail_bytes = 4u + 2ull * qsize + 2u;
     const uint64_t used_bytes = 4u + 8ull * qsize + 2u;
-    g_blk.desc_phys = pmm_alloc_pages((size_t)((desc_bytes + PAGE_SIZE - 1u) / PAGE_SIZE));
-    g_blk.avail_phys = pmm_alloc_pages((size_t)((avail_bytes + PAGE_SIZE - 1u) / PAGE_SIZE));
-    g_blk.used_phys = pmm_alloc_pages((size_t)((used_bytes + PAGE_SIZE - 1u) / PAGE_SIZE));
-    g_blk.req_phys = pmm_alloc_pages(1);
-    if (!g_blk.desc_phys || !g_blk.avail_phys || !g_blk.used_phys || !g_blk.req_phys) {
-        g_blk.error = "out of memory for virtqueue";
+    d->desc_phys = pmm_alloc_pages((size_t)((desc_bytes + PAGE_SIZE - 1u) / PAGE_SIZE));
+    d->avail_phys = pmm_alloc_pages((size_t)((avail_bytes + PAGE_SIZE - 1u) / PAGE_SIZE));
+    d->used_phys = pmm_alloc_pages((size_t)((used_bytes + PAGE_SIZE - 1u) / PAGE_SIZE));
+    d->req_phys = pmm_alloc_pages(1);
+    if (!d->desc_phys || !d->avail_phys || !d->used_phys || !d->req_phys) {
+        d->error = "out of memory for virtqueue";
         return false;
     }
 
-    vwrite64(g_blk.common, VQ_QUEUE_DESC, g_blk.desc_phys);
-    vwrite64(g_blk.common, VQ_QUEUE_DRIVER, g_blk.avail_phys);
-    vwrite64(g_blk.common, VQ_QUEUE_DEVICE, g_blk.used_phys);
-    vwrite16(g_blk.common, VQ_QUEUE_ENABLE, 1);
-    g_blk.queue_notify_off = vread16(g_blk.common, VQ_QUEUE_NOTIFY_OFF);
+    vwrite64(d->common, VQ_QUEUE_DESC, d->desc_phys);
+    vwrite64(d->common, VQ_QUEUE_DRIVER, d->avail_phys);
+    vwrite64(d->common, VQ_QUEUE_DEVICE, d->used_phys);
+    vwrite16(d->common, VQ_QUEUE_ENABLE, 1);
+    d->queue_notify_off = vread16(d->common, VQ_QUEUE_NOTIFY_OFF);
 
-    g_blk.capacity = vread64(g_blk.device, 0); /* in 512-byte sectors */
-    if (g_blk.capacity == 0) {
-        g_blk.error = "device reports zero capacity";
+    d->capacity = vread64(d->device, 0); /* in 512-byte sectors */
+    if (d->capacity == 0) {
+        d->error = "device reports zero capacity";
         return false;
     }
 
-    status_set(VIRTIO_STATUS_DRIVER_OK);
-    if (vread8(g_blk.common, VQ_DEVICE_STATUS) & VIRTIO_STATUS_FAILED) {
-        g_blk.error = "device failed after driver setup";
+    status_set(d, VIRTIO_STATUS_DRIVER_OK);
+    if (vread8(d->common, VQ_DEVICE_STATUS) & VIRTIO_STATUS_FAILED) {
+        d->error = "device failed after driver setup";
         return false;
     }
 
-    g_blk.block.name[0] = 'v';
-    strncpy(g_blk.block.name, "vblk0", BLOCK_NAME_MAX - 1);
-    g_blk.block.sector_size = 512;
-    g_blk.block.sector_count = g_blk.capacity;
-    g_blk.block.read_only = false;
-    g_blk.block.read = virtio_blk_read;
-    g_blk.block.write = virtio_blk_write;
-    g_blk.block.private_data = &g_blk;
-    if (block_register(&g_blk.block) != BLOCK_OK) {
-        g_blk.error = "block layer rejected the device";
+    strncpy(d->block.name, "vblk0", BLOCK_NAME_MAX - 1);
+    d->block.name[4] = (char)('0' + g_dev_count);
+    d->block.sector_size = 512;
+    d->block.sector_count = d->capacity;
+    d->block.read_only = false;
+    d->block.read = virtio_blk_read;
+    d->block.write = virtio_blk_write;
+    d->block.private_data = d;
+    if (block_register(&d->block) != BLOCK_OK) {
+        d->error = "block layer rejected the device";
         return false;
     }
 
-    g_blk.present = true;
+    d->present = true;
     return true;
 }
 
-bool virtio_blk_present(void) { return g_blk.present; }
-uint16_t virtio_blk_queue_size(void) { return g_blk.queue_size; }
-uint64_t virtio_blk_features(void) { return g_blk.features; }
-uint64_t virtio_blk_capacity_sectors(void) { return g_blk.capacity; }
-uint64_t virtio_blk_timeouts(void) { return g_blk.timeouts; }
-const char *virtio_blk_error(void) { return g_blk.error ? g_blk.error : "ok"; }
+uint32_t virtio_blk_init(void)
+{
+    g_dev_count = 0;
+    memset(g_devs, 0, sizeof(g_devs));
+
+    uint32_t start = 0;
+    while (g_dev_count < VIRTIO_BLK_MAX) {
+        const pci_device_t *pci = pci_find(PCI_VENDOR_VIRTIO, PCI_DEV_VIRTIO_BLK_LEGACY, start);
+        if (!pci) {
+            pci = pci_find(PCI_VENDOR_VIRTIO, PCI_DEV_VIRTIO_BLK_MODERN, start);
+        }
+        if (!pci) {
+            break;
+        }
+        virtio_blk_t *d = &g_devs[g_dev_count];
+        if (virtio_blk_init_one(d, pci)) {
+            g_dev_count++;
+        }
+        start = (uint32_t)(pci - pci_get(0)) + 1u;
+    }
+    return g_dev_count;
+}
+
+uint32_t virtio_blk_count(void) { return g_dev_count; }
+
+bool virtio_blk_present(uint32_t index)
+{
+    return index < g_dev_count && g_devs[index].present;
+}
+
+uint16_t virtio_blk_queue_size(uint32_t index)
+{
+    return index < g_dev_count ? g_devs[index].queue_size : 0;
+}
+
+uint64_t virtio_blk_features(uint32_t index)
+{
+    return index < g_dev_count ? g_devs[index].features : 0;
+}
+
+uint64_t virtio_blk_timeouts(uint32_t index)
+{
+    return index < g_dev_count ? g_devs[index].timeouts : 0;
+}
+
+const char *virtio_blk_error(uint32_t index)
+{
+    if (index >= g_dev_count) {
+        return "no virtio-blk device";
+    }
+    return g_devs[index].error ? g_devs[index].error : "ok";
+}

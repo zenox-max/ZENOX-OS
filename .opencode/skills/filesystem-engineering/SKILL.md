@@ -9,15 +9,23 @@ Storage turns ZenoxOS from a demo into a usable system: configuration,
 themes, applications and user data must survive reboots and power loss. Every
 byte read from removable media is untrusted.
 
-## Current ZenoxOS implementation (M5 Stage 1)
+## Current ZenoxOS implementation (M5 Stage 2)
 
-- `src/block.h` exposes `block_device_t` with sector size/count and read/write
+- `src/block.h`: `block_device_t` with sector size/count and read/write
   callbacks. Requests are validated for count (1..128 sectors), LBA overflow
   and range before reaching a driver.
+- `src/partition.c`: GPT/MBR parsing with CRC, range and overlap validation,
+  producing bounded child block devices. Extended MBR chains are not parsed.
+- `src/vfs.c`: inode/dentry/file/superblock/mount objects, filesystem
+  registration, mount/unmount safety, path resolution and read-only file
+  operations.
+- `src/fat.c`: read-only FAT12/16/32 with BPB validation against the derived
+  cluster count, bounded and cycle-checked chains, 8.3 and validated long
+  names, and multi-cluster file reads.
 - Buffers must be kernel memory; user data is copied into kernel buffers by a
   higher layer, never handed to a block driver.
-- The only driver is virtio-blk. There is no partition table, VFS or
-  filesystem yet, so filesystem code must not assume one exists.
+- No FAT writes, file descriptors or file syscalls yet.
+- Verified 22/22 boot checks and 33/33 self-tests across six configurations.
 
 ## Engineering responsibilities
 

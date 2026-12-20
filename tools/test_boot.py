@@ -21,6 +21,7 @@ import time
 import zlib
 
 from make_disk import create_image, DEFAULT_SECTORS
+from make_fs_images import build_all as build_fs_images
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BUILD = os.path.join(ROOT, "build")
@@ -256,6 +257,11 @@ def main():
     if os.path.exists(disk_path):
         os.remove(disk_path)
     create_image(disk_path, DEFAULT_SECTORS, force=True)
+    build_fs_images(BUILD, force=True)
+    disks = [disk_path,
+             os.path.join(BUILD, "test-gpt.img"),
+             os.path.join(BUILD, "test-mbr.img"),
+             os.path.join(BUILD, "test-vectors.img")]
     for p in (ppm_path, png_path):
         if os.path.exists(p):
             os.remove(p)
@@ -285,10 +291,11 @@ def main():
         "-display", "none",
         "-serial", "tcp:127.0.0.1:%d,server,nowait" % args.serial_port,
         "-monitor", "tcp:127.0.0.1:%d,server,nowait" % args.monitor_port,
-        "-drive", "if=none,id=disk0,file=%s,format=raw" % disk_path,
-        "-device", "virtio-blk-pci,drive=disk0",
-        "-no-reboot",
     ]
+    for i, path in enumerate(disks):
+        cmd += ["-drive", "if=none,id=disk%d,file=%s,format=raw" % (i, path),
+                "-device", "virtio-blk-pci,drive=disk%d" % i]
+    cmd += ["-no-reboot"]
     print("QEMU:", qemu)
     proc = subprocess.Popen(
         cmd,

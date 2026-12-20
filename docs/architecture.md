@@ -61,6 +61,9 @@ kernel                src/kernel.c      zenox_entry(), init order
 | PCI | `pci.c/.h` | Config space, device enumeration, BAR sizing and mapping |
 | Block layer | `block.c/.h` | Device registry, request validation, accounting |
 | virtio-blk | `virtio_blk.c/.h` | Virtio PCI transport, virtqueue, DMA read/write requests |
+| Partitions | `partition.c/.h` | GPT/MBR parsing, validation, bounded partition devices |
+| VFS | `vfs.c/.h` | Inode/dentry/file/superblock/mount objects, path resolution |
+| FAT | `fat.c/.h` | Read-only FAT12/16/32 filesystem driver |
 | CPU | `cpu.c/.h`, `arch/isr.asm`, `arch/cpu.asm`, `arch/entry.asm` | Descriptor tables, stack, PIC, ISR dispatch, panic |
 | Timer | `timer.c/.h` | PIT 100 Hz tick, TSC calibration |
 | Keyboard | `keyboard.c/.h` | PS/2 scan code set 1 to ASCII, IRQ1 ring |
@@ -133,6 +136,10 @@ Details and the M4 release audit: `docs/interrupts.md`, `docs/acpi.md`,
 - Block storage through virtio-blk (DMA buffers are kernel memory validated
   against the live page tables; completions are polled with a timeout). See
   `docs/storage-architecture.md` and `docs/virtio-blk.md`.
+- Filesystems: partition tables (GPT/MBR) produce bounded block devices,
+  which the VFS mounts; the FAT driver is read-only. See
+  `docs/partition-management.md`, `docs/vfs-architecture.md` and
+  `docs/fat-filesystem.md`.
 - Polled transmit for serial output, interrupt-driven receive with a polled
   fallback drain.
 - No DMA, no PCI enumeration, no storage or network yet.

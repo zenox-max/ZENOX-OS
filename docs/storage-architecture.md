@@ -18,6 +18,19 @@ user / kernel consumers
    hardware / QEMU virtio-blk device
 ```
 
+Above the block layer (M5 Stage 2):
+
+```
+   partition layer      src/partition.c  GPT/MBR -> bounded child devices
+        |
+   VFS core             src/vfs.c        inode/dentry/file/superblock/mount
+        |
+   FAT driver           src/fat.c        read-only FAT12/16/32
+```
+
+See `docs/partition-management.md`, `docs/vfs-architecture.md` and
+`docs/fat-filesystem.md`.
+
 Drivers are hardware-specific and register a `block_device_t`; the block layer
 never knows about virtqueues, PCI or MMIO. A future AHCI or NVMe driver
 registers the same structure without changing the layer above.

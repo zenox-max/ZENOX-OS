@@ -18,7 +18,7 @@ Last updated: 2026-12-20
 - **M2 - paging and memory protection**: complete.
 - **M3 - platform and interrupt-controller modernization**: complete.
 - **M4 - execution model**: **complete** (kernel threads, preemptive scheduler, processes and address spaces, syscalls and privilege infrastructure, ELF loading and ring-3 user mode, Stage 6 verification).
-- **M5 - storage**: **Stage 4.2 complete** (mkdir + directory extension); **Stage 4.1 complete** (flush durability and FAT write ordering); **Stage 3 complete** (block layer + virtio-blk, partitions, VFS, FAT12/16/32 read/write, file descriptors, file syscalls, init process and same-image reboot persistence); later stages awaiting authorization.
+- **M5 - storage**: **Stage 4.3 complete** (unlink/rmdir); **Stage 4.2 complete** (mkdir + directory extension); **Stage 4.1 complete** (flush durability and FAT write ordering); **Stage 3 complete** (block layer + virtio-blk, partitions, VFS, FAT12/16/32 read/write, file descriptors, file syscalls, init process and same-image reboot persistence); later stages awaiting authorization.
 
 ## M3 summary
 
@@ -162,10 +162,27 @@ Last updated: 2026-12-20
   and FAT32 root extension, fixed-root ENOSPC, cluster ENOSPC with rollback and
   reuse, flush ordering; init also persists `/ZDATA` across the reboot test.
 
+## M5 Stage 4.3 summary
+
+- **Deletion** (`fat_unlink`, `fat_rmdir`, `vfs_unlink`, `vfs_rmdir`,
+  `SYS_UNLINK = 13`, `SYS_RMDIR = 14`): directory entry marked deleted and
+  flushed, then the validated cluster chain is released and flushed again.
+  Root directories are protected, corrupted/cyclic chains refused, non-empty
+  directories rejected, and open files or mount points return `EBUSY`.
+- **Open-file policy**: no deferred reclamation yet, so an inode referenced by
+  an open descriptor cannot be deleted.
+- **Long names**: entries preceded by LFN entries are refused (`ENOSYS`)
+  instead of leaving orphaned LFN entries.
+- **Tests**: file/empty/multi-cluster/fragmented deletion, cluster reuse,
+  directory removal and non-empty rejection, open-file protection, cyclic
+  chain refusal, FAT12/16/32, flush ordering and an injected flush failure,
+  plus ring-3 `unlink`/`rmdir` syscalls. Init now also deletes a file created
+  on the previous boot, verified by the same-image reboot test.
+
 ## Build status
 
 - `.\build.ps1` - **passing**. Produces
-  `build/esp/EFI/BOOT/BOOTX64.EFI` (187,392 bytes, PE32+, EFI application,
+  `build/esp/EFI/BOOT/BOOTX64.EFI` (193,024 bytes, PE32+, EFI application,
   entry `efi_entry`), `build/user/hello.elf` (13,040 bytes),
   `build/user/init.elf` (9,112 bytes) and `build/zenox.iso` (8,624,128 bytes).
 - Toolchain: Clang 23.1.7, NASM 3.02, lld-link 23.1.7, QEMU 11.2.0, Python 3.15.
@@ -174,14 +191,14 @@ Last updated: 2026-12-20
 
 | Configuration | Result |
 |---|---|
-| ESP, 256 MiB | **22/22 boot checks**, 37/37 self-tests |
-| ISO, 256 MiB | **22/22 boot checks**, 37/37 self-tests |
-| ESP, 2048 MiB | **22/22 boot checks**, 37/37 self-tests |
-| ESP, 5120 MiB (RAM above 4 GiB) | **22/22 boot checks**, 37/37 self-tests |
-| ESP, `-smp 2` | **22/22 boot checks**, 37/37 self-tests |
-| ESP, `-cpu max` | **22/22 boot checks**, 37/37 self-tests |
+| ESP, 256 MiB | **22/22 boot checks**, 38/38 self-tests |
+| ISO, 256 MiB | **22/22 boot checks**, 38/38 self-tests |
+| ESP, 2048 MiB | **22/22 boot checks**, 38/38 self-tests |
+| ESP, 5120 MiB (RAM above 4 GiB) | **22/22 boot checks**, 38/38 self-tests |
+| ESP, `-smp 2` | **22/22 boot checks**, 38/38 self-tests |
+| ESP, `-cpu max` | **22/22 boot checks**, 38/38 self-tests |
 
-The 37 kernel self-test suites include strings, framebuffer, PMM, heap
+The 38 kernel self-test suites include strings, framebuffer, PMM, heap
 (slab/large/aligned/free/reuse/double-free), IDT (256 gates), timer rate
 accuracy (APIC vs PIT), RTC, CPUID/TSC, COM1/i8042, paging, protection and
 fault recovery, ACPI, APIC + vector registry, SMP topology, kernel threads,
@@ -191,7 +208,7 @@ ELF64 loader + validation, ring-3 user mode + process lifecycle, simultaneous
 user processes, syscall fuzzing, privilege/return-context validation, process
 lifecycle stress, concurrency soak, block storage + virtio-blk, partition tables (GPT/MBR), VFS + FAT12/16/32,
 file descriptors + file syscalls, file lifecycle + ENOSPC + fd limits, block flush +
-write ordering, directories (mkdir + extension), and the C++ runtime.
+write ordering, directories (mkdir + extension), unlink + rmdir, and the C++ runtime.
 
 ## Verified limitations
 
@@ -314,6 +331,13 @@ panic path de-duplicated on serial.
   already full; the ENOSPC rollback frees clusters so a later mkdir can succeed;
   and the expected root-full failures were treated as errors.
 
+**M5 stage 4.3**:
+
+- Two test-side reference leaks: after `fd_alloc` took its reference, the
+  tests never released the opener's reference, so VFS file objects stayed
+  open and `/f12` could not be unmounted. Both call sites now release it; the
+  kernel's own reference handling was already correct.
+
 ## Other known limitations
 
 - Identity-mapped kernel only; no per-process address spaces, user mode or
@@ -350,14 +374,14 @@ validation, process lifecycle stress, concurrency soak), fixed test and user
 program defects, and produced the release audit. Full evidence is in
 `docs/stage6-verification.md`.
 
-## M5 Stage 4.3 - proposed, awaiting authorization
+## M5 Stage 4.4 - proposed, awaiting authorization
 
-Stages 4.1 (flush/ordering) and 4.2 (mkdir/extension) are complete. Proposed
-Stage 4.3:
+Stages 4.1-4.3 are complete. Proposed Stage 4.4:
 
-1. **Removal and renaming**: `unlink`, `rmdir`, `rename` (with cluster release
-   and directory-entry reuse).
-2. **Long-name creation** and arbitrary truncation.
+1. **Rename** and long-name (LFN) creation *and* deletion, plus arbitrary
+   truncation.
+2. **Deferred reclamation** so open files can be unlinked safely (reference
+   counted inodes).
 3. **Crash testing**: power-cut the guest mid-write and validate the
    documented recovery limits (leak detection, fsck-style checks); never claim
    journaled consistency.

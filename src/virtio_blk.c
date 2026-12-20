@@ -99,6 +99,8 @@ typedef struct {
     uint32_t errors;
     uint32_t timeouts;
     bool     flush_ok;
+    bool     test_flush_error;
+    bool     test_flush_timeout;
     const char *error;
     mutex_t  lock;
     block_device_t block;
@@ -106,10 +108,6 @@ typedef struct {
 
 static virtio_blk_t g_devs[VIRTIO_BLK_MAX];
 static uint32_t g_dev_count;
-
-/* Test-only fault injection for the flush completion path. */
-static bool g_test_flush_error;
-static bool g_test_flush_timeout;
 
 /* ---------------------------------------------------------------- */
 /* MMIO helpers (little-endian x86)                                  */
@@ -249,7 +247,7 @@ static int virtio_blk_request(block_device_t *bdev, uint64_t lba, uint32_t count
     __atomic_thread_fence(__ATOMIC_SEQ_CST);
     avail->idx = (uint16_t)(avail->idx + 1u);
     __atomic_thread_fence(__ATOMIC_SEQ_CST);
-    if (!(is_flush && g_test_flush_timeout)) {
+    if (!(is_flush && d->test_flush_timeout)) {
         vwrite16(d->notify, (uint32_t)d->queue_notify_off * d->notify_multiplier, 0);
     }
 
@@ -277,7 +275,7 @@ static int virtio_blk_request(block_device_t *bdev, uint64_t lba, uint32_t count
         result = BLOCK_EIO;
         d->errors++;
     }
-    if (is_flush && g_test_flush_error) {
+    if (is_flush && d->test_flush_error) {
         result = BLOCK_EIO; /* injected completion error */
         d->errors++;
     }
@@ -497,15 +495,15 @@ uint64_t virtio_blk_timeouts(uint32_t index)
 
 void virtio_blk_test_flush_error(uint32_t index, bool enable)
 {
-    if (index == 0) {
-        g_test_flush_error = enable;
+    if (index < g_dev_count) {
+        g_devs[index].test_flush_error = enable;
     }
 }
 
 void virtio_blk_test_flush_timeout(uint32_t index, bool enable)
 {
-    if (index == 0) {
-        g_test_flush_timeout = enable;
+    if (index < g_dev_count) {
+        g_devs[index].test_flush_timeout = enable;
     }
 }
 

@@ -2837,6 +2837,14 @@ static void test_file_io(void)
             (void)syscall_dispatch(SYS_CLOSE, (uint64_t)dirfd, 0, 0, 0, 0, 0);
         }
 
+        /* unlink/rmdir through the syscall interface */
+        write_process_va(p, path_va, "/IO2.TXT", 9);
+        if ((int64_t)syscall_dispatch(SYS_UNLINK, path_va, 0, 0, 0, 0, 0) != 0) fails |= 1u << 16;
+        if ((int64_t)syscall_dispatch(SYS_UNLINK, path_va, 0, 0, 0, 0, 0) != ZX_ERR(ZX_ENOENT)) fails |= 1u << 16;
+        write_process_va(p, path_va, "/SYSDIR", 8);
+        if ((int64_t)syscall_dispatch(SYS_MKDIR, path_va, 0, 0, 0, 0, 0) != 0) fails |= 1u << 17;
+        if ((int64_t)syscall_dispatch(SYS_RMDIR, path_va, 0, 0, 0, 0, 0) != 0) fails |= 1u << 17;
+
         process_enter(process_kernel());
         process_exit(p);
     }
@@ -3051,8 +3059,8 @@ static void test_file_lifecycle(void)
                 break;
             }
             int fd = fd_alloc(&process_kernel()->fds, nf);
+            vfs_close(nf); /* the descriptor owns its own reference */
             if (fd < 0) {
-                vfs_close(nf);
                 break;
             }
             n++;
@@ -3070,6 +3078,7 @@ static void test_file_lifecycle(void)
         vfs_file_t *reuse = NULL;
         if (vfs_open("/f12/HELLO.TXT", &reuse) == VFS_OK) {
             int fd = fd_alloc(&process_kernel()->fds, reuse);
+            vfs_close(reuse); /* the descriptor owns its own reference */
             if (fd != FD_FIRST) fails |= 1u << 11;
             if (fd >= 0) (void)fd_close(&process_kernel()->fds, (uint32_t)fd);
         } else {
@@ -3385,6 +3394,219 @@ static void test_mkdir(void)
     }
     test_report(fails == 0, "directories (mkdir + extension)", detail);
 }
+static void test_unlink(void)
+{
+    static uint8_t data[5000];
+    static uint8_t rb[5000];
+    unsigned fails = 0;
+    partition_table_t gpt;
+    vfs_stat_t st;
+    vfs_file_t *f = NULL;
+
+    if (partition_scan(block_get(1), &gpt) != PART_OK || gpt.count < 3) {
+        test_report(false, "unlink + rmdir", "GPT fixture unusable");
+        return;
+    }
+    if (vfs_mount_count() == 0 && vfs_mount(&gpt.parts[1].dev, "/", "fat") != VFS_OK) {
+        test_report(false, "unlink + rmdir", "cannot mount FAT16 root");
+        return;
+    }
+
+    /* Ordinary file. */
+    if (vfs_open_flags("/DEL.TXT", VFS_O_RDWR | VFS_O_CREAT | VFS_O_TRUNC, &f) != VFS_OK) {
+        fails |= 1u << 0;
+    } else {
+        size_t wrote = 0;
+        if (vfs_write(f, "delete me", 9, &wrote) != VFS_OK) fails |= 1u << 0;
+        vfs_close(f);
+    }
+    if (vfs_unlink("/DEL.TXT") != VFS_OK) fails |= 1u << 0;
+    if (vfs_stat("/DEL.TXT", &st) != VFS_ENOENT) fails |= 1u << 0;
+    if (vfs_unlink("/DEL.TXT") != VFS_ENOENT) fails |= 1u << 0;
+
+    /* Empty file. */
+    if (vfs_open_flags("/EMPTYDEL.TXT", VFS_O_RDWR | VFS_O_CREAT | VFS_O_TRUNC, &f) != VFS_OK) {
+        fails |= 1u << 1;
+    } else {
+        vfs_close(f);
+    }
+    if (vfs_unlink("/EMPTYDEL.TXT") != VFS_OK) fails |= 1u << 1;
+
+    /* Multi-cluster file, then reuse its clusters. */
+    for (uint32_t i = 0; i < sizeof(data); i++) {
+        data[i] = (uint8_t)(i * 11u + 5u);
+    }
+    if (vfs_open_flags("/MULTIDEL.BIN", VFS_O_RDWR | VFS_O_CREAT | VFS_O_TRUNC, &f) != VFS_OK) {
+        fails |= 1u << 2;
+    } else {
+        size_t wrote = 0;
+        if (vfs_write(f, data, sizeof(data), &wrote) != VFS_OK || wrote != sizeof(data)) fails |= 1u << 2;
+        vfs_close(f);
+    }
+    if (vfs_unlink("/MULTIDEL.BIN") != VFS_OK) fails |= 1u << 2;
+    if (vfs_open_flags("/REUSE.BIN", VFS_O_RDWR | VFS_O_CREAT | VFS_O_TRUNC, &f) != VFS_OK) {
+        fails |= 1u << 2;
+    } else {
+        size_t wrote = 0;
+        size_t got = 0;
+        if (vfs_write(f, data, sizeof(data), &wrote) != VFS_OK || wrote != sizeof(data)) fails |= 1u << 2;
+        if (vfs_seek(f, 0) != VFS_OK) fails |= 1u << 2;
+        if (vfs_read(f, rb, sizeof(rb), &got) != VFS_OK || got != sizeof(rb) ||
+            memcmp(data, rb, sizeof(data)) != 0) fails |= 1u << 2;
+        vfs_close(f);
+    }
+    if (vfs_unlink("/REUSE.BIN") != VFS_OK) fails |= 1u << 2;
+
+    /* Fragmented reuse: A and B allocated, A deleted, C reuses A, B intact. */
+    static const char *const frag[3] = { "/FRAGD_A.BIN", "/FRAGD_B.BIN", "/FRAGD_C.BIN" };
+    for (int i = 0; i < 3; i++) {
+        if (vfs_open_flags(frag[i], VFS_O_RDWR | VFS_O_CREAT | VFS_O_TRUNC, &f) != VFS_OK) {
+            fails |= 1u << 3;
+            continue;
+        }
+        size_t wrote = 0;
+        if (vfs_write(f, data, 2048, &wrote) != VFS_OK) fails |= 1u << 3;
+        vfs_close(f);
+    }
+    if (vfs_unlink(frag[0]) != VFS_OK) fails |= 1u << 3;
+    if (vfs_open_flags(frag[2], VFS_O_RDWR | VFS_O_TRUNC, &f) == VFS_OK) {
+        size_t wrote = 0;
+        if (vfs_write(f, data + 2048, 2048, &wrote) != VFS_OK) fails |= 1u << 3;
+        vfs_close(f);
+    } else {
+        fails |= 1u << 3;
+    }
+    for (int i = 1; i < 3; i++) {
+        if (vfs_open(frag[i], &f) != VFS_OK) {
+            fails |= 1u << 3;
+            continue;
+        }
+        size_t got = 0;
+        const uint8_t *expect = i == 1 ? data : data + 2048;
+        if (vfs_read(f, rb, 2048, &got) != VFS_OK || got != 2048 || memcmp(rb, expect, 2048) != 0) {
+            fails |= 1u << 3;
+        }
+        vfs_close(f);
+        (void)vfs_unlink(frag[i]);
+    }
+
+    /* Directories: empty removal, non-empty rejection, then cleanup. */
+    if (vfs_mkdir("/UD", VFS_MODE_DIR) != VFS_OK) fails |= 1u << 4;
+    if (vfs_rmdir("/UD") != VFS_OK) fails |= 1u << 4;
+    if (vfs_rmdir("/UD") != VFS_ENOENT) fails |= 1u << 4;
+
+    if (vfs_mkdir("/UD2", VFS_MODE_DIR) != VFS_OK) fails |= 1u << 5;
+    if (vfs_open_flags("/UD2/X.TXT", VFS_O_RDWR | VFS_O_CREAT | VFS_O_TRUNC, &f) == VFS_OK) {
+        vfs_close(f);
+    } else {
+        fails |= 1u << 5;
+    }
+    if (vfs_rmdir("/UD2") != VFS_ENOTEMPTY) fails |= 1u << 5;
+    if (vfs_unlink("/UD2/X.TXT") != VFS_OK) fails |= 1u << 5;
+    if (vfs_rmdir("/UD2") != VFS_OK) fails |= 1u << 5;
+
+    /* Type mismatches and the root. */
+    if (vfs_mkdir("/UD3", VFS_MODE_DIR) != VFS_OK) fails |= 1u << 6;
+    if (vfs_unlink("/UD3") != VFS_EINVAL) fails |= 1u << 6;
+    if (vfs_rmdir("/UD3") != VFS_OK) fails |= 1u << 6;
+    if (vfs_open_flags("/UD4.TXT", VFS_O_RDWR | VFS_O_CREAT | VFS_O_TRUNC, &f) == VFS_OK) {
+        vfs_close(f);
+    } else {
+        fails |= 1u << 6;
+    }
+    if (vfs_rmdir("/UD4.TXT") != VFS_EINVAL) fails |= 1u << 6;
+    if (vfs_unlink("/UD4.TXT") != VFS_OK) fails |= 1u << 6;
+    if (vfs_rmdir("/") != VFS_EBUSY) fails |= 1u << 6;
+    if (vfs_unlink("/") != VFS_EBUSY) fails |= 1u << 6;
+
+    /* Open files are never deleted underneath their descriptors. */
+    if (vfs_open_flags("/OPEN.TXT", VFS_O_RDWR | VFS_O_CREAT | VFS_O_TRUNC, &f) != VFS_OK) {
+        fails |= 1u << 7;
+    } else {
+        if (vfs_unlink("/OPEN.TXT") != VFS_EBUSY) fails |= 1u << 7;
+        vfs_close(f);
+        if (vfs_unlink("/OPEN.TXT") != VFS_OK) fails |= 1u << 7;
+    }
+
+    /* A corrupted (cyclic) chain is refused instead of released. */
+    if (block_get(3) == NULL) {
+        fails |= 1u << 8;
+    } else {
+        partition_t view;
+        partition_view_init(&view, block_get(3), 9ull * FIXTURE_CASE_SECTORS, FIXTURE_CASE_SECTORS);
+        if (vfs_mount(&view.dev, "/bad", "fat") != VFS_OK) {
+            fails |= 1u << 8;
+        } else {
+            if (vfs_unlink("/bad/CYCLE.TXT") != VFS_EIO) fails |= 1u << 8;
+            (void)vfs_unmount("/bad");
+        }
+    }
+
+    /* FAT12 and FAT32 basic deletion. */
+    int m12 = vfs_mount(&gpt.parts[0].dev, "/f12", "fat");
+    if (m12 == VFS_OK) {
+        if (vfs_open_flags("/f12/D12.TXT", VFS_O_RDWR | VFS_O_CREAT | VFS_O_TRUNC, &f) == VFS_OK) {
+            vfs_close(f);
+        } else {
+            fails |= 1u << 12;
+        }
+        if (vfs_unlink("/f12/D12.TXT") != VFS_OK) fails |= 1u << 13;
+        (void)vfs_unmount("/f12");
+    } else {
+        fails |= 1u << 9;
+    }
+    int m32 = vfs_mount(&gpt.parts[2].dev, "/mnt", "fat");
+    if (m32 == VFS_OK) {
+        if (vfs_open_flags("/mnt/D32.TXT", VFS_O_RDWR | VFS_O_CREAT | VFS_O_TRUNC, &f) == VFS_OK) {
+            vfs_close(f);
+        } else {
+            fails |= 1u << 14;
+        }
+        if (vfs_unlink("/mnt/D32.TXT") != VFS_OK) fails |= 1u << 15;
+        (void)vfs_unmount("/mnt");
+    } else {
+        fails |= 1u << 9;
+    }
+
+    /* Flush ordering, then an injected flush failure (reported, not hidden). */
+    if (block_supports_flush(&gpt.parts[1].dev)) {
+        if (vfs_open_flags("/FL.TXT", VFS_O_RDWR | VFS_O_CREAT | VFS_O_TRUNC, &f) == VFS_OK) {
+            vfs_close(f);
+            const uint64_t before = gpt.parts[1].dev.flush_count;
+            if (vfs_unlink("/FL.TXT") == VFS_OK) {
+                if (gpt.parts[1].dev.flush_count <= before || !gpt.parts[1].dev.last_was_flush) {
+                    fails |= 1u << 10;
+                }
+            } else {
+                fails |= 1u << 10;
+            }
+        } else {
+            fails |= 1u << 10;
+        }
+
+        if (vfs_open_flags("/FLERR.TXT", VFS_O_RDWR | VFS_O_CREAT | VFS_O_TRUNC, &f) == VFS_OK) {
+            vfs_close(f);
+            virtio_blk_test_flush_error(1, true);
+            const int rc = vfs_unlink("/FLERR.TXT");
+            virtio_blk_test_flush_error(1, false);
+            if (rc != VFS_EIO) fails |= 1u << 11;
+            if (vfs_stat("/FLERR.TXT", &st) == VFS_OK) {
+                (void)vfs_unlink("/FLERR.TXT");
+            }
+        } else {
+            fails |= 1u << 11;
+        }
+    }
+
+    char detail[200];
+    if (fails == 0) {
+        ksnprintf(detail, sizeof(detail),
+                  "file/empty/multi-cluster/fragmented deletion, cluster reuse, dir removal + non-empty rejection, open-file protection, cyclic chain refused, FAT12/16/32, flush ordering + injected failure");
+    } else {
+        ksnprintf(detail, sizeof(detail), "failure bitmask 0x%x", fails);
+    }
+    test_report(fails == 0, "unlink + rmdir", detail);
+}
 static int cmd_selftest(int argc, char **argv)
 {
     (void)argc;
@@ -3433,6 +3655,7 @@ static int cmd_selftest(int argc, char **argv)
     test_file_lifecycle();
     test_flush();
     test_mkdir();
+    test_unlink();
 
     int cpp_failures = cpp_selftest();
     char cpp_detail[64];

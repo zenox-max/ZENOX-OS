@@ -56,6 +56,7 @@ typedef struct {
     uint8_t  attr;
     uint64_t dirent_sector;  /* location of the 32-byte entry (0 = root) */
     uint32_t dirent_offset;
+    bool     has_lfn;        /* preceded by long-name entries */
 } fat_node_t;
 
 static uint8_t g_sector[4096];
@@ -211,6 +212,7 @@ typedef struct {
     uint64_t size;
     uint64_t sector;
     uint32_t offset;
+    bool     has_lfn;
 } fat_dirent_t;
 
 typedef int (*fat_iter_cb)(void *ctx, const fat_dirent_t *ent);
@@ -423,6 +425,7 @@ static int fat_iterate(fat_fs_t *fs, uint32_t dir_cluster, fat_iter_cb cb, void 
                 } else {
                     format_short_name(e, ent.name, sizeof(ent.name));
                 }
+                ent.has_lfn = lfn_rc > 0;
                 lfn_reset(&lfn);
 
                 if (strcmp(ent.name, ".") == 0 || strcmp(ent.name, "..") == 0) {
@@ -466,7 +469,8 @@ static int fat_iterate(fat_fs_t *fs, uint32_t dir_cluster, fat_iter_cb cb, void 
 /* ---------------------------------------------------------------- */
 static vfs_inode_t *make_inode(fat_fs_t *fs, vfs_superblock_t *sb, uint32_t cluster,
                               bool is_dir, uint64_t size, uint8_t attr,
-                              uint64_t dirent_sector, uint32_t dirent_offset)
+                              uint64_t dirent_sector, uint32_t dirent_offset,
+                              bool has_lfn)
 {
     vfs_inode_t *inode = (vfs_inode_t *)kzalloc(sizeof(vfs_inode_t));
     fat_node_t *node = (fat_node_t *)kzalloc(sizeof(fat_node_t));
@@ -480,6 +484,7 @@ static vfs_inode_t *make_inode(fat_fs_t *fs, vfs_superblock_t *sb, uint32_t clus
     node->attr = attr;
     node->dirent_sector = dirent_sector;
     node->dirent_offset = dirent_offset;
+    node->has_lfn = has_lfn;
     inode->ino = cluster;
     inode->mode = is_dir ? VFS_MODE_DIR : VFS_MODE_FILE;
     inode->size = size;
@@ -498,6 +503,7 @@ typedef struct {
     uint8_t  attr;
     uint64_t sector;
     uint32_t offset;
+    bool     has_lfn;
     bool     found;
 } lookup_ctx_t;
 
@@ -513,6 +519,7 @@ static int lookup_cb(void *ctx, const fat_dirent_t *ent)
     l->attr = ent->attr;
     l->sector = ent->sector;
     l->offset = ent->offset;
+    l->has_lfn = ent->has_lfn;
     l->found = true;
     return 1; /* stop */
 }
@@ -537,7 +544,7 @@ static int fat_lookup(vfs_superblock_t *sb, vfs_inode_t *dir, const char *name,
         return VFS_ENOENT;
     }
     vfs_inode_t *inode = make_inode(fs, sb, ctx.cluster, ctx.is_dir, ctx.size, ctx.attr,
-                                   ctx.sector, ctx.offset);
+                                   ctx.sector, ctx.offset, ctx.has_lfn);
     if (inode == NULL) {
         return VFS_ENOMEM;
     }
@@ -788,7 +795,7 @@ static int fat_mount(vfs_superblock_t *sb, block_device_t *dev)
 
     sb->fs_data = fs;
     sb->root = make_inode(fs, sb, fs->type == 32 ? fs->root_cluster : 0, true, 0,
-                          FAT_ATTR_DIR, 0, 0);
+                          FAT_ATTR_DIR, 0, 0, false);
     if (sb->root == NULL) {
         kfree(fs);
         sb->fs_data = NULL;
@@ -1349,7 +1356,7 @@ static int fat_create(vfs_superblock_t *sb, vfs_inode_t *dir, const char *name,
         return VFS_EIO; /* the entry exists but is not durable: report it */
     }
 
-    vfs_inode_t *inode = make_inode(fs, sb, 0, false, 0, FAT_ATTR_ARCHIVE, sector, off);
+    vfs_inode_t *inode = make_inode(fs, sb, 0, false, 0, FAT_ATTR_ARCHIVE, sector, off, false);
     if (inode == NULL) {
         return VFS_ENOMEM;
     }
@@ -1449,12 +1456,110 @@ static int fat_mkdir(vfs_superblock_t *sb, vfs_inode_t *dir, const char *name,
         return VFS_EIO; /* entry written but not durable: reported as failure */
     }
 
-    vfs_inode_t *inode = make_inode(fs, sb, cluster, true, 0, FAT_ATTR_DIR, sector, off);
+    vfs_inode_t *inode = make_inode(fs, sb, cluster, true, 0, FAT_ATTR_DIR, sector, off, false);
     if (inode == NULL) {
         return VFS_ENOMEM;
     }
     *out = inode;
     return VFS_OK;
+}
+/* Marks the 32-byte directory entry as deleted (0xE5) and flushes it. */
+static int dirent_delete(fat_fs_t *fs, fat_node_t *n)
+{
+    if (block_read(fs->dev, n->dirent_sector, 1, g_sector) != BLOCK_OK) {
+        return VFS_EIO;
+    }
+    g_sector[n->dirent_offset] = 0xE5;
+    if (block_write(fs->dev, n->dirent_sector, 1, g_sector) != BLOCK_OK) {
+        return VFS_EIO;
+    }
+    return fat_sync(fs);
+}
+
+static int fat_unlink(vfs_superblock_t *sb, vfs_inode_t *inode)
+{
+    fat_fs_t *fs = (fat_fs_t *)sb->fs_data;
+    fat_node_t *n = (fat_node_t *)inode->fs_data;
+    if (n == NULL || (inode->mode & VFS_MODE_DIR)) {
+        return VFS_EINVAL;
+    }
+    if (n->dirent_sector == 0 && n->dirent_offset == 0) {
+        return VFS_EBUSY; /* root */
+    }
+    if (n->has_lfn) {
+        return VFS_ENOSYS; /* LFN entries would be left orphaned */
+    }
+    /* Never release a corrupted chain. */
+    if (n->first_cluster >= 2 &&
+        fat_chain_check(fs, n->first_cluster, (uint32_t)fs->cluster_count) != VFS_OK) {
+        return VFS_EIO;
+    }
+
+    /* Order: entry first, flush, then release the chain, flush. */
+    int rc = dirent_delete(fs, n);
+    if (rc != VFS_OK) {
+        return rc;
+    }
+    if (n->first_cluster >= 2) {
+        if (fat_free_chain(fs, n->first_cluster) != VFS_OK) {
+            return VFS_EIO;
+        }
+    }
+    n->first_cluster = 0;
+    n->size = 0;
+    inode->size = 0;
+    return fat_sync(fs);
+}
+
+typedef struct {
+    bool nonempty;
+} nonempty_ctx_t;
+
+static int nonempty_cb(void *ctx, const fat_dirent_t *ent)
+{
+    (void)ent;
+    ((nonempty_ctx_t *)ctx)->nonempty = true;
+    return 1; /* stop at the first real entry */
+}
+
+static int fat_rmdir(vfs_superblock_t *sb, vfs_inode_t *inode)
+{
+    fat_fs_t *fs = (fat_fs_t *)sb->fs_data;
+    fat_node_t *n = (fat_node_t *)inode->fs_data;
+    if (n == NULL || (inode->mode & VFS_MODE_DIR) == 0) {
+        return VFS_EINVAL;
+    }
+    if (n->dirent_sector == 0 && n->dirent_offset == 0) {
+        return VFS_EBUSY; /* FAT12/16/32 root */
+    }
+    if (n->has_lfn) {
+        return VFS_ENOSYS;
+    }
+
+    nonempty_ctx_t ctx = { false };
+    int rc = fat_iterate(fs, n->first_cluster, nonempty_cb, &ctx);
+    if (rc != VFS_OK) {
+        return rc;
+    }
+    if (ctx.nonempty) {
+        return VFS_ENOTEMPTY;
+    }
+    if (n->first_cluster < 2 ||
+        fat_chain_check(fs, n->first_cluster, (uint32_t)fs->cluster_count) != VFS_OK) {
+        return VFS_EIO;
+    }
+
+    rc = dirent_delete(fs, n);
+    if (rc != VFS_OK) {
+        return rc;
+    }
+    if (fat_free_chain(fs, n->first_cluster) != VFS_OK) {
+        return VFS_EIO;
+    }
+    n->first_cluster = 0;
+    n->size = 0;
+    inode->size = 0;
+    return fat_sync(fs);
 }
 static const vfs_ops_t g_fat_ops = {
     .name = "fat",
@@ -1467,6 +1572,8 @@ static const vfs_ops_t g_fat_ops = {
     .create = fat_create,
     .mkdir = fat_mkdir,
     .truncate = fat_truncate,
+    .unlink = fat_unlink,
+    .rmdir = fat_rmdir,
     .put_inode = fat_put_inode,
 };
 

@@ -80,6 +80,13 @@ call each other; everything goes through the VFS.
 - `vfs_mkdir(path, mode)`: creates a directory through the parent's `mkdir`
   operation. Existing paths return `VFS_EEXIST`, file parents `VFS_ENOTDIR`,
   relative paths `VFS_EINVAL` and missing parents `VFS_ENOENT`.
+- `vfs_unlink(path)` / `vfs_rmdir(path)`: remove a file or an empty directory.
+  The root mount returns `VFS_EBUSY`, a file/directory mismatch `VFS_EINVAL`,
+  a mount point `VFS_EBUSY`, and a non-empty directory `VFS_ENOTEMPTY`.
+  Deletion of an inode referenced by an open file (or by any dentry in the
+  target subtree) is refused with `VFS_EBUSY` - there is no deferred
+  reclamation yet. On success the dentry subtree is detached and its inodes
+  released.
 
 Error codes: `VFS_OK`, `VFS_ENOENT`, `VFS_ENOTDIR`, `VFS_EMFILE`,
 `VFS_EINVAL`, `VFS_EIO`, `VFS_ENOMEM`, `VFS_EBUSY`, `VFS_ENOTEMPTY`,

@@ -496,6 +496,124 @@ int vfs_mkdir(const char *path, uint32_t mode)
     return VFS_OK;
 }
 
+static bool dentry_has_open(vfs_dentry_t *d)
+{
+    for (uint32_t i = 0; i < VFS_MAX_FILES; i++) {
+        if (g_files[i].used && g_files[i].dentry == d) {
+            return true;
+        }
+    }
+    for (vfs_dentry_t *c = d->child; c; c = c->next) {
+        if (dentry_has_open(c)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* Remove d from its parent's child list (d itself is not freed here). */
+static void dentry_detach(vfs_dentry_t *d)
+{
+    vfs_dentry_t *prev = NULL;
+    for (vfs_dentry_t *c = d->parent->child; c; prev = c, c = c->next) {
+        if (c == d) {
+            if (prev) {
+                prev->next = d->next;
+            } else {
+                d->parent->child = d->next;
+            }
+            if (d->parent->child_tail == d) {
+                d->parent->child_tail = prev;
+            }
+            break;
+        }
+    }
+    d->next = NULL;
+    d->parent = NULL;
+}
+
+/* Frees a detached dentry list and every cached child, releasing the inodes. */
+static void dentry_free_list(vfs_dentry_t *d)
+{
+    while (d) {
+        vfs_dentry_t *next = d->next;
+        if (d->child) {
+            dentry_free_list(d->child);
+        }
+        if (d->inode && d->inode->sb && d->inode->sb->ops->put_inode) {
+            d->inode->sb->ops->put_inode(d->inode->sb, d->inode);
+        }
+        d->inode = NULL;
+        kfree(d);
+        d = next;
+    }
+}
+
+int vfs_unlink(const char *path)
+{
+    if (path == NULL || path[0] != '/') {
+        return VFS_EINVAL;
+    }
+    vfs_dentry_t *d = NULL;
+    int rc = vfs_resolve(path, &d);
+    if (rc != VFS_OK) {
+        return rc;
+    }
+    if (d->parent == NULL) {
+        return VFS_EBUSY; /* mount root */
+    }
+    if (d->inode->mode & VFS_MODE_DIR) {
+        return VFS_EINVAL; /* use rmdir */
+    }
+    if (dentry_has_open(d)) {
+        return VFS_EBUSY; /* open files keep their clusters */
+    }
+    if (d->inode->sb->ops->unlink == NULL) {
+        return VFS_ENOSYS;
+    }
+    rc = d->inode->sb->ops->unlink(d->inode->sb, d->inode);
+    if (rc != VFS_OK) {
+        return rc;
+    }
+    dentry_detach(d);
+    dentry_free_list(d);
+    return VFS_OK;
+}
+
+int vfs_rmdir(const char *path)
+{
+    if (path == NULL || path[0] != '/') {
+        return VFS_EINVAL;
+    }
+    vfs_dentry_t *d = NULL;
+    int rc = vfs_resolve(path, &d);
+    if (rc != VFS_OK) {
+        return rc;
+    }
+    if (d->parent == NULL) {
+        return VFS_EBUSY; /* root can never be removed */
+    }
+    if ((d->inode->mode & VFS_MODE_DIR) == 0) {
+        return VFS_EINVAL; /* not a directory */
+    }
+    if (find_mount_exact(path)) {
+        return VFS_EBUSY; /* mount point */
+    }
+    if (dentry_has_open(d)) {
+        return VFS_EBUSY;
+    }
+    if (d->inode->sb->ops->rmdir == NULL) {
+        return VFS_ENOSYS;
+    }
+    rc = d->inode->sb->ops->rmdir(d->inode->sb, d->inode);
+    if (rc != VFS_OK) {
+        return rc; /* ENOTEMPTY arrives from the filesystem */
+    }
+    dentry_detach(d);
+    dentry_free_list(d);
+    return VFS_OK;
+}
+
 int vfs_read(vfs_file_t *file, void *buf, size_t len, size_t *done)
 {
     if (file == NULL || !file->used || buf == NULL || done == NULL) {

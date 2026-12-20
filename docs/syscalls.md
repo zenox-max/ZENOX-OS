@@ -109,6 +109,8 @@ prints a diagnostic and kills the process instead of panicking.
 | 10 | `seek` | fd, offset, whence | new position |
 | 11 | `getdents` | fd, buf, len | bytes written |
 | 12 | `mkdir` | path, mode | 0 |
+| 13 | `unlink` | path | 0 |
+| 14 | `rmdir` | path | 0 |
 
 `SYS_WRITE` (2) serves fd 1 (console) and open file descriptors.
 

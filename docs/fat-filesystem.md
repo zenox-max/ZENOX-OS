@@ -156,6 +156,24 @@ support, and the `init` persistence test relies on a clean shutdown.
   performed before a later failure stays linked (an empty cluster); this is
   documented, not silently reclaimed.
 
+### Deletion (M5 stage 4.3)
+
+`unlink` / `rmdir` order: validate the target and its cluster chain, mark the
+32-byte entry deleted (0xE5), flush, release the chain, flush again. A cluster
+is never released while an entry can still reference it.
+
+- Chains are validated first (bounded walk, Floyd cycle detection); a corrupted
+  chain is refused with an I/O error and nothing is released.
+- Root directories have no entry and are refused (`EBUSY`).
+- `rmdir` iterates the directory first and returns `ENOTEMPTY` if any real
+  entry exists; it also requires a valid, acyclic chain.
+- Entries preceded by long-name entries are refused (`ENOSYS`): their LFN
+  entries would otherwise be left orphaned. Creation is 8.3-only, so files
+  created by ZenoxOS can always be deleted.
+- A flush failure after the entry was written leaves the entry deleted but the
+  chain allocated (a leak). This partial-failure behavior is documented; there
+  is no transactional deletion.
+
 ### Crash consistency
 
 There is no journal, and a flush is a barrier, not a transaction. An

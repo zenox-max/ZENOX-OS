@@ -111,6 +111,7 @@ static uint64_t zx_error(int vfs_err)
     case VFS_ENOSPC:    return (uint64_t)ZX_ERR(ZX_ENOSPC);
     case VFS_EFAULT:    return (uint64_t)ZX_ERR(ZX_EFAULT);
     case VFS_EEXIST:    return (uint64_t)ZX_ERR(ZX_EEXIST);
+    case VFS_ENOTEMPTY: return (uint64_t)ZX_ERR(ZX_ENOTEMPTY);
     default:            return (uint64_t)ZX_ERR(ZX_ENOSYS);
     }
 }
@@ -308,6 +309,30 @@ static uint64_t sys_seek(uint64_t fd, uint64_t offset, uint64_t whence,
     return rc == VFS_OK ? (uint64_t)target : zx_error(rc);
 }
 
+static uint64_t sys_unlink(uint64_t path, uint64_t a2, uint64_t a3,
+                           uint64_t a4, uint64_t a5, uint64_t a6)
+{
+    (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
+    char kpath[VFS_PATH_MAX];
+    int rc = copy_user_string(path, kpath, sizeof(kpath));
+    if (rc != VFS_OK) {
+        return zx_error(rc);
+    }
+    return zx_error(vfs_unlink(kpath));
+}
+
+static uint64_t sys_rmdir(uint64_t path, uint64_t a2, uint64_t a3,
+                          uint64_t a4, uint64_t a5, uint64_t a6)
+{
+    (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
+    char kpath[VFS_PATH_MAX];
+    int rc = copy_user_string(path, kpath, sizeof(kpath));
+    if (rc != VFS_OK) {
+        return zx_error(rc);
+    }
+    return zx_error(vfs_rmdir(kpath));
+}
+
 static uint64_t sys_mkdir(uint64_t path, uint64_t mode, uint64_t a3,
                           uint64_t a4, uint64_t a5, uint64_t a6)
 {
@@ -455,4 +480,6 @@ void syscall_init(void)
     syscall_register(SYS_SEEK,   "seek",   sys_seek);
     syscall_register(SYS_GETDENTS, "getdents", sys_getdents);
     syscall_register(SYS_MKDIR,  "mkdir",  sys_mkdir);
+    syscall_register(SYS_UNLINK, "unlink", sys_unlink);
+    syscall_register(SYS_RMDIR,  "rmdir",  sys_rmdir);
 }

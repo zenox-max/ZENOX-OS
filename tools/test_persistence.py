@@ -75,7 +75,7 @@ def boot_and_run_init(port, expect, timeout=180):
             clean = True
         except subprocess.TimeoutExpired:
             clean = False
-        return expect in ser.text(), clean
+        return ser.text(), clean
     finally:
         if proc.poll() is None:
             proc.kill()
@@ -87,10 +87,13 @@ def main():
     before = sha256(DISK)
 
     print("boot 1: expecting init to create the file")
-    ok1, clean1 = boot_and_run_init(4601, "init: created ZENOX-PERSIST-42")
+    text1, clean1 = boot_and_run_init(4601, "init: created ZENOX-PERSIST-42")
     mid = sha256(DISK)
     print("boot 2: expecting init to verify the file on the same image")
-    ok2, clean2 = boot_and_run_init(4602, "init: verified ZENOX-PERSIST-42")
+    text2, clean2 = boot_and_run_init(4602, "init: verified ZENOX-PERSIST-42")
+    ok1 = "init: created ZENOX-PERSIST-42" in text1
+    ok2 = ("init: verified ZENOX-PERSIST-42" in text2 and
+           "init: removed ZDEL.TXT" in text2)
     after = sha256(DISK)
 
     print()
@@ -101,6 +104,7 @@ def main():
     print("clean poweroff : boot1=%s boot2=%s" % (clean1, clean2))
     print("create marker  : %s" % ("PASS" if ok1 else "FAIL"))
     print("verify marker  : %s" % ("PASS" if ok2 else "FAIL"))
+    print("delete marker  : %s" % ("PASS" if "init: removed ZDEL.TXT" in text2 else "FAIL"))
 
     if ok1 and ok2 and clean1 and clean2:
         print("PERSISTENCE TEST PASSED (same image, byte-verified payload)")

@@ -78,6 +78,8 @@ typedef struct vfs_ops {
     int  (*mkdir)(struct vfs_superblock *sb, vfs_inode_t *dir, const char *name,
                   uint32_t mode, vfs_inode_t **out);
     int  (*truncate)(struct vfs_superblock *sb, vfs_inode_t *inode, uint64_t size);
+    int  (*unlink)(struct vfs_superblock *sb, vfs_inode_t *inode);
+    int  (*rmdir)(struct vfs_superblock *sb, vfs_inode_t *inode);
     void (*put_inode)(struct vfs_superblock *sb, vfs_inode_t *inode);
 } vfs_ops_t;
 
@@ -122,6 +124,8 @@ int  vfs_open(const char *path, vfs_file_t **out);
 int  vfs_open_flags(const char *path, uint32_t flags, vfs_file_t **out);
 int  vfs_create(const char *path, uint32_t mode);
 int  vfs_mkdir(const char *path, uint32_t mode);
+int  vfs_unlink(const char *path);
+int  vfs_rmdir(const char *path);
 int  vfs_read(vfs_file_t *file, void *buf, size_t len, size_t *done);
 int  vfs_write(vfs_file_t *file, const void *buf, size_t len, size_t *done);
 int  vfs_seek(vfs_file_t *file, uint64_t pos);

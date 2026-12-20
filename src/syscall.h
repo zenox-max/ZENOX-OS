@@ -36,6 +36,7 @@ extern "C" {
 #define ZX_ENOTDIR  20
 #define ZX_EMFILE   24
 #define ZX_ENOSPC   28
+#define ZX_ENOTEMPTY 39
 #define ZX_EBADF     9
 #define ZX_EFAULT   14
 #define ZX_EINVAL   22
@@ -61,6 +62,8 @@ enum {
     SYS_SEEK   = 10,
     SYS_GETDENTS = 11,
     SYS_MKDIR  = 12,
+    SYS_UNLINK = 13,
+    SYS_RMDIR  = 14,
     SYS_COUNT
 };
 

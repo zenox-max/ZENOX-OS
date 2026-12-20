@@ -37,7 +37,10 @@ byte read from removable media is untrusted.
 - Directories (M5 stage 4.2): `mkdir` with `.`/`..`, cluster-backed
   directories grow by one cluster when full, the FAT12/16 fixed root returns
   ENOSPC, and creation is ordered child-contents -> flush -> parent entry.
-- Verified 22/22 boot checks and 37/37 self-tests across six configurations.
+- Deletion (M5 stage 4.3): `unlink`/`rmdir` mark the entry deleted, flush,
+  release the validated chain, then flush. Open files, mount points and roots
+  are refused; LFN entries are not deleted yet (creation is 8.3-only).
+- Verified 22/22 boot checks and 38/38 self-tests across six configurations.
 
 ## Engineering responsibilities
 

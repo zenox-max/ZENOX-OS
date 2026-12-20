@@ -76,6 +76,11 @@ static i64 zx_stat(const char *path, zx_stat_t *st)
     return zx_syscall3(9, (i64)(u64)path, (i64)(u64)st, 0);
 }
 
+static i64 zx_unlink(const char *path)
+{
+    return zx_syscall3(13, (i64)(u64)path, 0, 0);
+}
+
 __attribute__((noreturn)) static void zx_exit(i64 status)
 {
     zx_syscall3(1, status, 0, 0);
@@ -139,6 +144,11 @@ __attribute__((noreturn)) void _start(void)
             zx_exit(6);
         }
         if (n == PAYLOAD_LEN && same(buf, k_payload, PAYLOAD_LEN)) {
+            if (zx_unlink("/ZDEL.TXT") != 0) {
+                say("init: unlink FAILED\n");
+                zx_exit(8);
+            }
+            say("init: removed ZDEL.TXT\n");
             say("init: verified ZENOX-PERSIST-42\n");
             zx_exit(0);
         }
@@ -169,6 +179,11 @@ __attribute__((noreturn)) void _start(void)
     if (written != PAYLOAD_LEN || n != PAYLOAD_LEN || !same(buf, k_payload, PAYLOAD_LEN)) {
         say("init: write/readback FAILED\n");
         zx_exit(5);
+    }
+    i64 zfd = zx_open("/ZDEL.TXT", O_RDWR | O_CREAT | O_TRUNC);
+    if (zfd >= 0) {
+        (void)zx_write(zfd, "delete-me", 9);
+        (void)zx_close(zfd);
     }
     say("init: created ZENOX-PERSIST-42\n");
     zx_exit(0);

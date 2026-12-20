@@ -94,7 +94,9 @@ def main():
     ok1 = "init: created ZENOX-PERSIST-42" in text1
     ok2 = ("init: verified ZENOX-PERSIST-42" in text2 and
            "init: removed ZDEL.TXT" in text2 and
-           "init: renamed ZREN.TXT" in text2)
+           "init: renamed ZREN.TXT" in text2 and
+           "init: lfn verified" in text2 and
+           "init: truncated" in text2)
     after = sha256(DISK)
 
     print()
@@ -107,6 +109,8 @@ def main():
     print("verify marker  : %s" % ("PASS" if ok2 else "FAIL"))
     print("delete marker  : %s" % ("PASS" if "init: removed ZDEL.TXT" in text2 else "FAIL"))
     print("rename marker  : %s" % ("PASS" if "init: renamed ZREN.TXT" in text2 else "FAIL"))
+    print("lfn marker     : %s" % ("PASS" if "init: lfn verified" in text2 else "FAIL"))
+    print("truncate marker: %s" % ("PASS" if "init: truncated" in text2 else "FAIL"))
 
     if ok1 and ok2 and clean1 and clean2:
         print("PERSISTENCE TEST PASSED (same image, byte-verified payload)")

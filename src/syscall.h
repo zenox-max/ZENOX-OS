@@ -66,6 +66,7 @@ enum {
     SYS_UNLINK = 13,
     SYS_RMDIR  = 14,
     SYS_RENAME = 15,
+    SYS_TRUNCATE = 16,
     SYS_COUNT
 };
 

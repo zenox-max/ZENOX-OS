@@ -3280,7 +3280,8 @@ static void test_mkdir(void)
     if (vfs_mkdir("/HELLO.TXT/X", VFS_MODE_DIR) != VFS_ENOTDIR) fails |= 1u << 4;
     if (vfs_mkdir("relative", VFS_MODE_DIR) != VFS_EINVAL) fails |= 1u << 4;
     if (vfs_mkdir("/NO/SUCH/PARENT", VFS_MODE_DIR) != VFS_ENOENT) fails |= 1u << 4;
-    if (vfs_mkdir("/A_VERY_LONG_DIRECTORY_NAME", VFS_MODE_DIR) != VFS_ENOSYS) fails |= 1u << 4;
+    if (vfs_mkdir("/A_VERY_LONG_DIRECTORY_NAME", VFS_MODE_DIR) != VFS_OK) fails |= 1u << 4; /* LFN creation */
+    if (vfs_rmdir("/A_VERY_LONG_DIRECTORY_NAME") != VFS_OK) fails |= 1u << 4;
 
     /* Extension: a fresh cluster-backed directory has 14 usable entries. */
     if (vfs_mkdir("/EXT", VFS_MODE_DIR) != VFS_OK) fails |= 1u << 5;
@@ -3798,6 +3799,457 @@ static void test_rename(void)
     }
     test_report(fails == 0, "rename (file + directory)", detail);
 }
+static void test_truncate(void)
+{
+    static uint8_t data[5000];
+    static uint8_t rb[5000];
+    unsigned fails = 0;
+    partition_table_t gpt;
+    vfs_stat_t st;
+    vfs_file_t *f = NULL;
+
+    for (uint32_t i = 0; i < sizeof(data); i++) data[i] = (uint8_t)(i * 3u + 1u);
+    if (partition_scan(block_get(1), &gpt) != PART_OK || gpt.count < 3) {
+        test_report(false, "arbitrary truncation", "GPT fixture unusable");
+        return;
+    }
+    if (vfs_mount_count() == 0 && vfs_mount(&gpt.parts[1].dev, "/", "fat") != VFS_OK) {
+        test_report(false, "arbitrary truncation", "cannot mount FAT16 root");
+        return;
+    }
+
+    if (vfs_open_flags("/TRUNC.BIN", VFS_O_RDWR | VFS_O_CREAT | VFS_O_TRUNC, &f) == VFS_OK) {
+        size_t w = 0;
+        if (vfs_write(f, data, sizeof(data), &w) != VFS_OK || w != sizeof(data)) fails |= 1u << 0;
+        vfs_close(f);
+    } else {
+        fails |= 1u << 0;
+    }
+
+    /* Shrink: retained data and size metadata. */
+    if (vfs_truncate("/TRUNC.BIN", 2000) != VFS_OK) fails |= 1u << 1;
+    if (vfs_stat("/TRUNC.BIN", &st) != VFS_OK || st.size != 2000) fails |= 1u << 1;
+    if (vfs_open("/TRUNC.BIN", &f) == VFS_OK) {
+        size_t got = 0;
+        if (vfs_read(f, rb, sizeof(rb), &got) != VFS_OK || got != 2000 || memcmp(rb, data, 2000) != 0) {
+            fails |= 1u << 1;
+        }
+        if (vfs_read(f, rb, sizeof(rb), &got) != VFS_OK || got != 0) fails |= 1u << 1;
+        vfs_close(f);
+    } else {
+        fails |= 1u << 1;
+    }
+
+    /* Grow: the new range is zero-filled. */
+    if (vfs_truncate("/TRUNC.BIN", 3000) != VFS_OK) fails |= 1u << 2;
+    if (vfs_stat("/TRUNC.BIN", &st) != VFS_OK || st.size != 3000) fails |= 1u << 2;
+    if (vfs_open("/TRUNC.BIN", &f) == VFS_OK) {
+        size_t got = 0;
+        memset(rb, 0xAA, sizeof(rb));
+        if (vfs_read(f, rb, sizeof(rb), &got) != VFS_OK || got != 3000) {
+            fails |= 1u << 2;
+        } else {
+            if (memcmp(rb, data, 2000) != 0) fails |= 1u << 2;
+            for (uint32_t i = 2000; i < 3000; i++) {
+                if (rb[i] != 0) {
+                    fails |= 1u << 2;
+                    break;
+                }
+            }
+        }
+        vfs_close(f);
+    } else {
+        fails |= 1u << 2;
+    }
+
+    /* Cluster boundary, then zero. */
+    if (vfs_truncate("/TRUNC.BIN", 512) != VFS_OK) fails |= 1u << 3;
+    if (vfs_stat("/TRUNC.BIN", &st) != VFS_OK || st.size != 512) fails |= 1u << 3;
+    if (vfs_truncate("/TRUNC.BIN", 0) != VFS_OK) fails |= 1u << 3;
+    if (vfs_stat("/TRUNC.BIN", &st) != VFS_OK || st.size != 0) fails |= 1u << 3;
+    if (vfs_open("/TRUNC.BIN", &f) == VFS_OK) {
+        size_t got = 1;
+        if (vfs_read(f, rb, 16, &got) != VFS_OK || got != 0) fails |= 1u << 3;
+        vfs_close(f);
+    } else {
+        fails |= 1u << 3;
+    }
+
+    /* Regrow from zero: all zeros. */
+    if (vfs_truncate("/TRUNC.BIN", 100) != VFS_OK) fails |= 1u << 4;
+    if (vfs_open("/TRUNC.BIN", &f) == VFS_OK) {
+        size_t got = 0;
+        memset(rb, 0x55, 16);
+        if (vfs_read(f, rb, 16, &got) != VFS_OK || got != 16) fails |= 1u << 4;
+        for (int i = 0; i < 16; i++) {
+            if (rb[i] != 0) fails |= 1u << 4;
+        }
+        vfs_close(f);
+    } else {
+        fails |= 1u << 4;
+    }
+
+    /* Released clusters are reusable. */
+    if (vfs_open_flags("/AFTER.BIN", VFS_O_RDWR | VFS_O_CREAT | VFS_O_TRUNC, &f) == VFS_OK) {
+        size_t w = 0;
+        if (vfs_write(f, data, sizeof(data), &w) != VFS_OK || w != sizeof(data)) fails |= 1u << 5;
+        vfs_close(f);
+        if (vfs_truncate("/AFTER.BIN", 1000) != VFS_OK) fails |= 1u << 5;
+        if (vfs_open("/AFTER.BIN", &f) == VFS_OK) {
+            size_t got = 0;
+            if (vfs_read(f, rb, sizeof(rb), &got) != VFS_OK || got != 1000 || memcmp(rb, data, 1000) != 0) {
+                fails |= 1u << 5;
+            }
+            vfs_close(f);
+        } else {
+            fails |= 1u << 5;
+        }
+        (void)vfs_unlink("/AFTER.BIN");
+    } else {
+        fails |= 1u << 5;
+    }
+
+    /* Invalid targets. */
+    if (vfs_truncate("/", 0) != VFS_EINVAL) fails |= 1u << 6;
+    if (vfs_truncate("/MISSING.BIN", 0) != VFS_ENOENT) fails |= 1u << 6;
+    (void)vfs_unlink("/TRUNC.BIN");
+
+    char detail[160];
+    if (fails == 0) {
+        ksnprintf(detail, sizeof(detail),
+                  "shrink keeps prefix + size, grow zero-fills, boundary and zero, regrow, clusters reused, invalid targets rejected");
+    } else {
+        ksnprintf(detail, sizeof(detail), "failure bitmask 0x%x", fails);
+    }
+    test_report(fails == 0, "arbitrary truncation", detail);
+}
+static void test_lfn(void)
+{
+    unsigned fails = 0;
+    partition_table_t gpt;
+    vfs_stat_t st;
+    vfs_file_t *f = NULL;
+    uint8_t rb[64];
+    size_t got = 0;
+    char name[VFS_NAME_MAX];
+
+    if (partition_scan(block_get(1), &gpt) != PART_OK || gpt.count < 3) {
+        test_report(false, "long file names (write path)", "GPT fixture unusable");
+        return;
+    }
+    if (vfs_mount_count() == 0 && vfs_mount(&gpt.parts[1].dev, "/", "fat") != VFS_OK) {
+        test_report(false, "long file names (write path)", "cannot mount FAT16 root");
+        return;
+    }
+
+    /* Create, stat and read an LFN file. */
+    const char *lfn = "/A Long Name For LFN.txt";
+    if (vfs_open_flags(lfn, VFS_O_RDWR | VFS_O_CREAT | VFS_O_TRUNC, &f) == VFS_OK) {
+        size_t w = 0;
+        vfs_write(f, "lfn-data", 8, &w);
+        vfs_close(f);
+    } else {
+        fails |= 1u << 0;
+    }
+    if (vfs_stat(lfn, &st) != VFS_OK || st.size != 8) fails |= 1u << 0;
+    if (fs_read_file(lfn, rb, sizeof(rb), &got) != VFS_OK || got != 8 || memcmp(rb, "lfn-data", 8) != 0) {
+        fails |= 1u << 0;
+    }
+
+    /* LFN directory with an LFN file inside. */
+    if (vfs_mkdir("/Long Directory Name", VFS_MODE_DIR) != VFS_OK) fails |= 1u << 1;
+    if (vfs_open_flags("/Long Directory Name/Inner File.txt", VFS_O_RDWR | VFS_O_CREAT | VFS_O_TRUNC, &f) == VFS_OK) {
+        size_t w = 0;
+        vfs_write(f, "nested-lfn", 10, &w);
+        vfs_close(f);
+    } else {
+        fails |= 1u << 1;
+    }
+    if (fs_read_file("/Long Directory Name/Inner File.txt", rb, sizeof(rb), &got) != VFS_OK ||
+        got != 10 || memcmp(rb, "nested-lfn", 10) != 0) fails |= 1u << 1;
+
+    /* Rename LFN -> LFN -> 8.3. */
+    if (vfs_rename(lfn, "/Renamed Long Name.txt") != VFS_OK) fails |= 1u << 2;
+    if (vfs_stat(lfn, &st) != VFS_ENOENT) fails |= 1u << 2;
+    if (fs_read_file("/Renamed Long Name.txt", rb, sizeof(rb), &got) != VFS_OK ||
+        got != 8 || memcmp(rb, "lfn-data", 8) != 0) fails |= 1u << 2;
+    if (vfs_rename("/Renamed Long Name.txt", "/SHORT.TXT") != VFS_OK) fails |= 1u << 2;
+    if (fs_read_file("/SHORT.TXT", rb, sizeof(rb), &got) != VFS_OK ||
+        got != 8 || memcmp(rb, "lfn-data", 8) != 0) fails |= 1u << 2;
+
+    /* Deleting LFN entries must leave the directory fully readable. */
+    if (vfs_unlink("/SHORT.TXT") != VFS_OK) fails |= 1u << 3;
+    if (vfs_open_flags("/Delete Long Name.txt", VFS_O_RDWR | VFS_O_CREAT | VFS_O_TRUNC, &f) == VFS_OK) {
+        vfs_close(f);
+    } else {
+        fails |= 1u << 3;
+    }
+    if (vfs_unlink("/Delete Long Name.txt") != VFS_OK) fails |= 1u << 3;
+    uint32_t count = 0;
+    uint32_t mode = 0;
+    uint64_t ino = 0;
+    while (count < 128 &&
+           vfs_readdir("/", count, name, sizeof(name), &mode, &ino) == VFS_OK) {
+        count++;
+    }
+    if (count == 0) fails |= 1u << 3;
+    if (vfs_stat("/HELLO.TXT", &st) != VFS_OK) fails |= 1u << 3; /* still resolvable */
+
+    /* LFN directory rename. */
+    if (vfs_rename("/Long Directory Name", "/Moved Long Dir") != VFS_OK) fails |= 1u << 4;
+    if (fs_read_file("/Moved Long Dir/Inner File.txt", rb, sizeof(rb), &got) != VFS_OK) {
+        fails |= 1u << 4;
+    }
+
+    /* Malformed LFN sequence (bad checksum) is rejected, not misread. */
+    if (block_get(3) != NULL) {
+        partition_t view;
+        partition_view_init(&view, block_get(3), 15ull * FIXTURE_CASE_SECTORS, FIXTURE_CASE_SECTORS);
+        if (vfs_mount(&view.dev, "/badlfn", "fat") == VFS_OK) {
+            int rc = vfs_readdir("/badlfn", 0, name, sizeof(name), &mode, &ino);
+            if (rc == VFS_OK) fails |= 1u << 5;
+            (void)vfs_unmount("/badlfn");
+        } else {
+            fails |= 1u << 5;
+        }
+    } else {
+        fails |= 1u << 5;
+    }
+
+    char detail[180];
+    if (fails == 0) {
+        ksnprintf(detail, sizeof(detail),
+                  "LFN create/stat/read, LFN dir + nested file, LFN rename to LFN and 8.3, LFN delete keeps the directory readable, malformed LFN rejected");
+    } else {
+        ksnprintf(detail, sizeof(detail), "failure bitmask 0x%x", fails);
+    }
+    test_report(fails == 0, "long file names (write path)", detail);
+}
+static void test_fsck(void)
+{
+    unsigned fails = 0;
+    partition_table_t gpt;
+    vfs_fsck_t r;
+
+    if (partition_scan(block_get(1), &gpt) != PART_OK || gpt.count < 3) {
+        test_report(false, "filesystem integrity checker", "GPT fixture unusable");
+        return;
+    }
+    if (vfs_mount_count() == 0 && vfs_mount(&gpt.parts[1].dev, "/", "fat") != VFS_OK) {
+        test_report(false, "filesystem integrity checker", "cannot mount FAT16 root");
+        return;
+    }
+
+    /* A healthy FAT16 and FAT32 volume must be clean. */
+    if (vfs_fsck("/", &r) != VFS_OK || !r.clean || r.files == 0 || r.dirs == 0 ||
+        r.orphan_clusters != 0 || r.cross_linked != 0 || r.fat_mismatches != 0 ||
+        r.used_clusters == 0 || r.free_clusters == 0) {
+        fails |= 1u << 0;
+    }
+    if (vfs_mount(&gpt.parts[2].dev, "/mnt", "fat") == VFS_OK) {
+        if (vfs_fsck("/mnt", &r) != VFS_OK || !r.clean) fails |= 1u << 1;
+        (void)vfs_unmount("/mnt");
+    } else {
+        fails |= 1u << 1;
+    }
+
+    block_device_t *vec = block_get(3);
+    if (vec == NULL) {
+        fails |= 1u << 2;
+    } else {
+        struct { uint32_t index; uint32_t bit; int field; } cases[] = {
+            { 16, 2, 0 }, /* orphan  */
+            { 17, 3, 1 }, /* cross   */
+            { 18, 4, 2 }, /* mismatch*/
+            { 9,  5, 3 }, /* cycle   */
+        };
+        for (uint32_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+            partition_t view;
+            partition_view_init(&view, vec, (uint64_t)cases[i].index * FIXTURE_CASE_SECTORS,
+                                FIXTURE_CASE_SECTORS);
+            if (vfs_mount(&view.dev, "/bad", "fat") != VFS_OK) {
+                fails |= 1u << cases[i].bit;
+                continue;
+            }
+            if (vfs_fsck("/bad", &r) != VFS_OK || r.clean) {
+                fails |= 1u << cases[i].bit;
+            }
+            if (cases[i].field == 0 && r.orphan_clusters == 0) fails |= 1u << cases[i].bit;
+            if (cases[i].field == 1 && r.cross_linked == 0) fails |= 1u << cases[i].bit;
+            if (cases[i].field == 2 && r.fat_mismatches == 0) fails |= 1u << cases[i].bit;
+            if (cases[i].field == 3 && r.invalid_entries == 0 && r.cross_linked == 0) fails |= 1u << cases[i].bit;
+            (void)vfs_unmount("/bad");
+        }
+
+        /* Detection must not modify the volume. */
+        partition_t view;
+        partition_view_init(&view, vec, 18ull * FIXTURE_CASE_SECTORS, FIXTURE_CASE_SECTORS);
+        uint8_t before[512];
+        uint8_t after[512];
+        (void)block_read(&view.dev, 3, 1, before);
+        if (vfs_mount(&view.dev, "/bad", "fat") == VFS_OK) {
+            (void)vfs_fsck("/bad", &r);
+            (void)vfs_unmount("/bad");
+        }
+        (void)block_read(&view.dev, 3, 1, after);
+        if (memcmp(before, after, 512) != 0) fails |= 1u << 6;
+    }
+
+    char detail[180];
+    if (fails == 0) {
+        ksnprintf(detail, sizeof(detail),
+                  "clean FAT16/FAT32 reported clean; orphan, cross-link, FAT-copy mismatch and cycle detected; volume unmodified");
+    } else {
+        ksnprintf(detail, sizeof(detail), "failure bitmask 0x%x", fails);
+    }
+    test_report(fails == 0, "filesystem integrity checker", detail);
+}
+static void test_vfs_hardening(void)
+{
+    unsigned fails = 0;
+    partition_table_t gpt;
+    vfs_stat_t st;
+    vfs_file_t *f = NULL;
+    mem_stats_t m0, m1;
+
+    if (partition_scan(block_get(1), &gpt) != PART_OK || gpt.count < 3) {
+        test_report(false, "VFS hardening", "GPT fixture unusable");
+        return;
+    }
+    if (vfs_mount_count() == 0 && vfs_mount(&gpt.parts[1].dev, "/", "fat") != VFS_OK) {
+        test_report(false, "VFS hardening", "cannot mount FAT16 root");
+        return;
+    }
+
+    /* Duplicate creation is rejected instead of shadowing the entry. */
+    if (vfs_open_flags("/DUP.TXT", VFS_O_RDWR | VFS_O_CREAT | VFS_O_TRUNC, &f) == VFS_OK) {
+        vfs_close(f);
+    } else {
+        fails |= 1u << 0;
+    }
+    if (vfs_create("/DUP.TXT", VFS_MODE_FILE) != VFS_EEXIST) fails |= 1u << 0;
+    if (vfs_open("/DUP.TXT", &f) == VFS_OK) {
+        vfs_close(f);
+    } else {
+        fails |= 1u << 0;
+    }
+    (void)vfs_unlink("/DUP.TXT");
+
+    /* An open directory blocks unmount. */
+    if (vfs_mount(&gpt.parts[2].dev, "/mnt", "fat") != VFS_OK) fails |= 1u << 1;
+    if (vfs_open("/mnt/DIR1", &f) != VFS_OK) fails |= 1u << 1;
+    if (vfs_unmount("/mnt") != VFS_EBUSY) fails |= 1u << 1;
+    if (f) vfs_close(f);
+    if (vfs_unmount("/mnt") != VFS_OK) fails |= 1u << 1;
+
+    /* Mount/lookup/open/unmount must not leak heap objects. */
+    wait_threads_idle();
+    pmm_stats(&m0);
+    for (int i = 0; i < 10; i++) {
+        if (vfs_mount(&gpt.parts[2].dev, "/mnt", "fat") != VFS_OK) {
+            fails |= 1u << 2;
+            break;
+        }
+        if (vfs_stat("/mnt/DIR1/NESTED.TXT", &st) != VFS_OK) fails |= 1u << 2;
+        if (vfs_open("/mnt/HELLO.TXT", &f) == VFS_OK) vfs_close(f); else fails |= 1u << 2;
+        if (vfs_unmount("/mnt") != VFS_OK) {
+            fails |= 1u << 2;
+            break;
+        }
+    }
+    pmm_stats(&m1);
+    if (m1.heap_live_allocs != m0.heap_live_allocs) fails |= 1u << 3;
+
+    /* Basic argument validation. */
+    if (vfs_stat(NULL, &st) != VFS_EINVAL) fails |= 1u << 4;
+    if (vfs_open("/", &f) == VFS_OK && vfs_read(f, &st, 1, (size_t *)&m0) == VFS_EINVAL) {
+        /* reading a directory through the file interface is rejected */
+        vfs_close(f);
+    } else {
+        fails |= 1u << 4;
+    }
+
+    char detail[180];
+    if (fails == 0) {
+        ksnprintf(detail, sizeof(detail),
+                  "duplicate create rejected, open directory blocks unmount, 10 mount cycles leak no heap objects, invalid args rejected");
+    } else {
+        ksnprintf(detail, sizeof(detail), "failure bitmask 0x%x (heap %llu -> %llu)", fails,
+                  (unsigned long long)m0.heap_live_allocs, (unsigned long long)m1.heap_live_allocs);
+    }
+    test_report(fails == 0, "VFS hardening", detail);
+}
+static void test_fs_stress(void)
+{
+    static uint8_t data[3000];
+    static uint8_t rb[3000];
+    unsigned fails = 0;
+    partition_table_t gpt;
+    vfs_stat_t st;
+    vfs_fsck_t chk;
+    vfs_file_t *f = NULL;
+    mem_stats_t m0, m1;
+
+    if (partition_scan(block_get(1), &gpt) != PART_OK || gpt.count < 3) {
+        test_report(false, "filesystem stress + integrity", "GPT fixture unusable");
+        return;
+    }
+    if (vfs_mount_count() == 0 && vfs_mount(&gpt.parts[1].dev, "/", "fat") != VFS_OK) {
+        test_report(false, "filesystem stress + integrity", "cannot mount FAT16 root");
+        return;
+    }
+
+    wait_threads_idle();
+    pmm_stats(&m0);
+    for (uint32_t i = 0; i < 30; i++) {
+        const size_t sz = (i * 317u) % sizeof(data);
+        for (uint32_t k = 0; k < sz; k++) {
+            data[k] = (uint8_t)(i * 13u + k);
+        }
+        char name[32];
+        char name2[32];
+        ksnprintf(name, sizeof(name), "/S%02u.TXT", (unsigned)i);
+        if (vfs_open_flags(name, VFS_O_RDWR | VFS_O_CREAT | VFS_O_TRUNC, &f) != VFS_OK) {
+            fails |= 1u << 0;
+            continue;
+        }
+        size_t w = 0;
+        if (sz && vfs_write(f, data, sz, &w) != VFS_OK) fails |= 1u << 0;
+        vfs_close(f);
+
+        if (vfs_stat(name, &st) != VFS_OK || st.size != sz) fails |= 1u << 1;
+        if (sz) {
+            size_t got = 0;
+            if (fs_read_file(name, rb, sizeof(rb), &got) != VFS_OK || got != sz ||
+                memcmp(rb, data, sz) != 0) fails |= 1u << 2;
+        }
+
+        ksnprintf(name2, sizeof(name2), "/R%02u.TXT", (unsigned)i);
+        if (vfs_rename(name, name2) != VFS_OK) fails |= 1u << 3;
+        if (vfs_truncate(name2, sz / 2) != VFS_OK) fails |= 1u << 4;
+        if (vfs_stat(name2, &st) != VFS_OK || st.size != sz / 2) fails |= 1u << 4;
+        if (vfs_unlink(name2) != VFS_OK) fails |= 1u << 5;
+
+        if ((i % 5) == 0) {
+            ksnprintf(name, sizeof(name), "/D%02u", (unsigned)i);
+            if (vfs_mkdir(name, VFS_MODE_DIR) != VFS_OK) fails |= 1u << 6;
+            if (vfs_rmdir(name) != VFS_OK) fails |= 1u << 6;
+        }
+    }
+    pmm_stats(&m1);
+    if (m1.heap_live_allocs != m0.heap_live_allocs) fails |= 1u << 7;
+    /* No cluster or directory-entry leaks are allowed after the cycles. */
+    if (vfs_fsck("/", &chk) != VFS_OK || !chk.clean) fails |= 1u << 8;
+
+    char detail[190];
+    if (fails == 0) {
+        ksnprintf(detail, sizeof(detail),
+                  "30 mixed create/write/read/rename/truncate/delete cycles (+dirs), heap flat, fsck clean (no cluster leaks)");
+    } else {
+        ksnprintf(detail, sizeof(detail), "failure bitmask 0x%x", fails);
+    }
+    test_report(fails == 0, "filesystem stress + integrity", detail);
+}
 static int cmd_selftest(int argc, char **argv)
 {
     (void)argc;
@@ -3848,6 +4300,11 @@ static int cmd_selftest(int argc, char **argv)
     test_mkdir();
     test_unlink();
     test_rename();
+    test_truncate();
+    test_lfn();
+    test_fsck();
+    test_vfs_hardening();
+    test_fs_stress();
 
     int cpp_failures = cpp_selftest();
     char cpp_detail[64];

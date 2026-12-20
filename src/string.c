@@ -118,6 +118,21 @@ char *strchr(const char *s, int c)
     }
 }
 
+char *strrchr(const char *s, int c)
+{
+    const char *last = NULL;
+    const char ch = (char)c;
+    for (;; s++) {
+        if (*s == ch) {
+            last = s;
+        }
+        if (*s == '\0') {
+            break;
+        }
+    }
+    return (char *)last;
+}
+
 static int lower(int c)
 {
     if (c >= 'A' && c <= 'Z') {

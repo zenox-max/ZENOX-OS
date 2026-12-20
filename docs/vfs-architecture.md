@@ -77,6 +77,14 @@ call each other; everything goes through the VFS.
 - `vfs_open(path, &file)`: directories are rejected; up to 8 open files.
 - `vfs_read`, `vfs_seek`, `vfs_close`.
 - `vfs_readdir(path, index, ...)`: directory traversal by index.
+- `vfs_truncate(path, size)`: any size; the filesystem decides whether growth is
+  supported.
+- `vfs_fsck(path, &report)`: integrity report (`files`, `dirs`, clusters,
+  orphans, cross-links, invalid entries, bad clusters, FAT mismatches,
+  `clean`). Detection only - the VFS never repairs a volume.
+- Hardening (M5 stage 5): duplicate `vfs_create` returns `EEXIST`, unmount
+  releases the whole cached dentry/inode tree, and a failed root-dentry
+  allocation rolls the mount back.
 - `vfs_mkdir(path, mode)`: creates a directory through the parent's `mkdir`
   operation. Existing paths return `VFS_EEXIST`, file parents `VFS_ENOTDIR`,
   relative paths `VFS_EINVAL` and missing parents `VFS_ENOENT`.

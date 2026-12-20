@@ -86,6 +86,11 @@ static i64 zx_rename(const char *src, const char *dst)
     return zx_syscall3(15, (i64)(u64)src, (i64)(u64)dst, 0);
 }
 
+static i64 zx_truncate(const char *path, u64 size)
+{
+    return zx_syscall3(16, (i64)(u64)path, (i64)size, 0);
+}
+
 __attribute__((noreturn)) static void zx_exit(i64 status)
 {
     zx_syscall3(1, status, 0, 0);
@@ -170,6 +175,40 @@ __attribute__((noreturn)) void _start(void)
             }
             (void)zx_unlink("/ZREN2.TXT");
             say("init: renamed ZREN.TXT\n");
+
+            i64 lfd = zx_open("/Persist Long Name.txt", O_RDONLY);
+            char lbuf[32];
+            i64 ln = lfd >= 0 ? zx_read(lfd, lbuf, sizeof(lbuf)) : -1;
+            if (lfd >= 0) {
+                (void)zx_close(lfd);
+            }
+            if (ln != 16 || !same(lbuf, "persist-lfn-data", 16)) {
+                say("init: lfn verify FAILED\n");
+                zx_exit(11);
+            }
+            (void)zx_unlink("/Persist Long Name.txt");
+            say("init: lfn verified\n");
+
+            if (zx_truncate("/TRUNC.TXT", 10) != 0) {
+                say("init: truncate FAILED\n");
+                zx_exit(12);
+            }
+            zx_stat_t tst;
+            if (zx_stat("/TRUNC.TXT", &tst) < 0 || tst.size != 10) {
+                say("init: truncate size FAILED\n");
+                zx_exit(13);
+            }
+            i64 tfd = zx_open("/TRUNC.TXT", O_RDONLY);
+            char tbuf[16];
+            i64 tn = tfd >= 0 ? zx_read(tfd, tbuf, sizeof(tbuf)) : -1;
+            if (tfd >= 0) {
+                (void)zx_close(tfd);
+            }
+            if (tn != 10 || !same(tbuf, "0123456789", 10)) {
+                say("init: truncate content FAILED\n");
+                zx_exit(14);
+            }
+            say("init: truncated\n");
             say("init: verified ZENOX-PERSIST-42\n");
             zx_exit(0);
         }
@@ -210,6 +249,16 @@ __attribute__((noreturn)) void _start(void)
     if (rfd >= 0) {
         (void)zx_write(rfd, "rename-me", 9);
         (void)zx_close(rfd);
+    }
+    i64 lfd = zx_open("/Persist Long Name.txt", O_RDWR | O_CREAT | O_TRUNC);
+    if (lfd >= 0) {
+        (void)zx_write(lfd, "persist-lfn-data", 16);
+        (void)zx_close(lfd);
+    }
+    i64 tfd = zx_open("/TRUNC.TXT", O_RDWR | O_CREAT | O_TRUNC);
+    if (tfd >= 0) {
+        (void)zx_write(tfd, "0123456789abcdef0123456789abcdef", 32);
+        (void)zx_close(tfd);
     }
     say("init: created ZENOX-PERSIST-42\n");
     zx_exit(0);

@@ -17,7 +17,7 @@ import zlib
 
 SECTOR = 512
 CASE_SECTORS = 128
-CASE_COUNT = 15
+CASE_COUNT = 19
 
 GPT_TYPE_BASIC_DATA = bytes.fromhex("a2a0d0ebe5b9334487c068b6b72699c7")
 GPT_TYPE_DISK = bytes.fromhex("e75f68d2dd3d4d49898b2a1c2a1f9c1b")  # arbitrary deterministic
@@ -465,6 +465,39 @@ def write_vectors(path):
     for i in range(12):
         f.add_file("/F%02d.TXT" % i, b"a")
     put(14, f.save())
+
+    # 15: FAT12 with a broken LFN checksum
+    f = FatImage(12, 128)
+    f.add_file("/A Long Broken Name.txt", b"lfn")
+    fat = bytearray(f.save())
+    root_off = (f.reserved + f.num_fats * f.fat_size) * SECTOR
+    for off in range(root_off, root_off + 512, 32):
+        if fat[off + 11] == 0x0F:
+            fat[off + 13] ^= 0xFF
+            break
+    put(15, fat[:CASE_SECTORS * SECTOR])
+
+    # 16: orphan cluster (allocated in the FAT, referenced by nothing)
+    f = FatImage(12, 128)
+    f.add_file("/A.TXT", b"abc")
+    f.fat[f.next_cluster] = 0xFFF
+    put(16, f.save())
+
+    # 17: cross-linked chains (B points into A's chain)
+    f = FatImage(12, 128)
+    f.add_file("/A.TXT", b"a" * 600)
+    f.add_file("/B.TXT", b"b" * 600)
+    a_first = f.children["/"][0][2]
+    b_first = f.children["/"][1][2]
+    f.fat[b_first] = a_first
+    put(17, f.save())
+
+    # 18: the two FAT copies disagree
+    f = FatImage(12, 128)
+    f.add_file("/A.TXT", b"abc")
+    fat = bytearray(f.save())
+    fat[(f.reserved + f.fat_size) * SECTOR + 10] ^= 0xFF
+    put(18, fat[:CASE_SECTORS * SECTOR])
 
     # 13: primary and backup GPT disagree
     write_gpt_disk(tmp, [(40, 60, "p", b"\x00" * 512)], CASE_SECTORS)

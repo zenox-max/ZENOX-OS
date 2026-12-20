@@ -14,6 +14,8 @@ static vfs_superblock_t g_superblocks[VFS_MAX_MOUNTS];
 static vfs_mount_t g_mounts[VFS_MAX_MOUNTS];
 static vfs_file_t g_files[VFS_MAX_FILES];
 
+static void dentry_free_list(vfs_dentry_t *d);
+
 void vfs_init(void)
 {
     g_fs_count = 0;
@@ -137,6 +139,10 @@ int vfs_mount(block_device_t *dev, const char *path, const char *fs_name)
     /* Persistent root dentry for the mount. */
     vfs_dentry_t *root = (vfs_dentry_t *)kzalloc(sizeof(vfs_dentry_t));
     if (root == NULL) {
+        if (sb->ops->unmount) {
+            sb->ops->unmount(sb);
+        }
+        sb->used = false;
         return VFS_ENOMEM;
     }
     strncpy(root->name, "/", VFS_NAME_MAX - 1);
@@ -171,11 +177,13 @@ int vfs_unmount(const char *path)
     if (m == NULL) {
         return VFS_EBUSY;
     }
+    /* Release every cached dentry and inode of the mount first. */
+    dentry_free_list(m->root);
+    m->root = NULL;
+    m->sb->root = NULL;
     if (m->sb->ops->unmount) {
         m->sb->ops->unmount(m->sb);
     }
-    kfree(m->root);
-    m->root = NULL;
     m->sb->used = false;
     m->used = false;
     return VFS_OK;
@@ -399,6 +407,14 @@ int vfs_create(const char *path, uint32_t mode)
 {
     if (path == NULL || path[0] != '/') {
         return VFS_EINVAL;
+    }
+    vfs_dentry_t *existing = NULL;
+    int erc = vfs_resolve(path, &existing);
+    if (erc == VFS_OK) {
+        return VFS_EEXIST;
+    }
+    if (erc != VFS_ENOENT) {
+        return erc;
     }
     const char *slash = last_slash(path);
     if (slash == NULL || slash[1] == '\0' || strlen(slash + 1) >= VFS_NAME_MAX) {
@@ -699,6 +715,38 @@ int vfs_rename(const char *src_path, const char *dst_path)
     }
     dentry_relink(sd, dd, slash + 1);
     return VFS_OK;
+}
+
+int vfs_truncate(const char *path, uint64_t size)
+{
+    vfs_dentry_t *d = NULL;
+    int rc = vfs_resolve(path, &d);
+    if (rc != VFS_OK) {
+        return rc;
+    }
+    if (d->inode->mode & VFS_MODE_DIR) {
+        return VFS_EINVAL;
+    }
+    if (d->inode->sb->ops->truncate == NULL) {
+        return VFS_ENOSYS;
+    }
+    return d->inode->sb->ops->truncate(d->inode->sb, d->inode, size);
+}
+
+int vfs_fsck(const char *path, vfs_fsck_t *out)
+{
+    if (out == NULL) {
+        return VFS_EINVAL;
+    }
+    vfs_dentry_t *d = NULL;
+    int rc = vfs_resolve(path, &d);
+    if (rc != VFS_OK) {
+        return rc;
+    }
+    if (d->inode->sb->ops->fsck == NULL) {
+        return VFS_ENOSYS;
+    }
+    return d->inode->sb->ops->fsck(d->inode->sb, out);
 }
 
 int vfs_read(vfs_file_t *file, void *buf, size_t len, size_t *done)

@@ -117,8 +117,9 @@ the virtio-blk state and these counters; `pci` lists PCI devices and BARs.
 Partitions, the VFS and FAT sit above this layer; see
 `docs/partition-management.md`, `docs/vfs-architecture.md` and
 `docs/fat-filesystem.md`. Drivers never see file or directory structures.
-FAT currently supports create, write, extend, truncate-to-zero, mkdir, unlink,
-rmdir and rename, with flush-ordering where the device supports it.
+FAT currently supports create, write, extend, truncate to any size, mkdir,
+unlink, rmdir and rename (with long-name entries on the write path), plus an
+integrity checker, with flush-ordering where the device supports it.
 
 ## Concurrency model
 

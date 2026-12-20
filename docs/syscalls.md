@@ -112,6 +112,7 @@ prints a diagnostic and kills the process instead of panicking.
 | 13 | `unlink` | path | 0 |
 | 14 | `rmdir` | path | 0 |
 | 15 | `rename` | src_path, dst_path | 0 |
+| 16 | `truncate` | path, size | 0 |
 
 `SYS_WRITE` (2) serves fd 1 (console) and open file descriptors.
 

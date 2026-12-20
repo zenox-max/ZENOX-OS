@@ -43,7 +43,13 @@ byte read from removable media is untrusted.
 - Rename (M5 stage 4.4): metadata-only move/rename, same-directory in-place,
   destination-first flush ordering, `..` update for moved directories, bounded
   ancestry validation, no overwrite (`EEXIST`), open files stay valid.
-- Verified 23/23 boot checks and 39/39 self-tests across six configurations.
+- Truncation (M5 stage 5): any size, shrink reclaims clusters with
+  entry-first ordering, growth zero-fills through the write path.
+- Long names: created, deleted and renamed with validated LFN sequences and
+  checksums; malformed sequences are rejected.
+- Integrity checking is detection-only (`vfs_fsck`): never repair a volume
+  silently.
+- Verified 23/23 boot checks and 44/44 self-tests across six configurations.
 
 ## Engineering responsibilities
 

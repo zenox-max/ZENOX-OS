@@ -62,6 +62,20 @@ typedef struct vfs_file {
     bool     used;
 } vfs_file_t;
 
+/* Integrity report. Detection only: the checker never modifies the volume. */
+typedef struct {
+    uint64_t files;
+    uint64_t dirs;
+    uint64_t used_clusters;
+    uint64_t free_clusters;
+    uint64_t orphan_clusters;
+    uint64_t cross_linked;
+    uint64_t invalid_entries;
+    uint64_t bad_clusters;
+    uint64_t fat_mismatches;
+    bool     clean;
+} vfs_fsck_t;
+
 typedef struct vfs_ops {
     const char *name;
     int  (*mount)(struct vfs_superblock *sb, block_device_t *dev);
@@ -83,6 +97,7 @@ typedef struct vfs_ops {
     int  (*rmdir)(struct vfs_superblock *sb, vfs_inode_t *inode);
     int  (*rename)(struct vfs_superblock *sb, vfs_inode_t *src_dir, vfs_inode_t *src,
                    vfs_inode_t *dst_dir, const char *dst_name);
+    int  (*fsck)(struct vfs_superblock *sb, vfs_fsck_t *out);
     void (*put_inode)(struct vfs_superblock *sb, vfs_inode_t *inode);
 } vfs_ops_t;
 
@@ -114,6 +129,7 @@ typedef struct {
     uint64_t ino;
 } vfs_stat_t;
 
+
 void vfs_init(void);
 int  vfs_register(const vfs_ops_t *ops);
 int  vfs_mount(block_device_t *dev, const char *path, const char *fs_name);
@@ -130,6 +146,8 @@ int  vfs_mkdir(const char *path, uint32_t mode);
 int  vfs_unlink(const char *path);
 int  vfs_rmdir(const char *path);
 int  vfs_rename(const char *src_path, const char *dst_path);
+int  vfs_truncate(const char *path, uint64_t size);
+int  vfs_fsck(const char *path, vfs_fsck_t *out);
 int  vfs_read(vfs_file_t *file, void *buf, size_t len, size_t *done);
 int  vfs_write(vfs_file_t *file, const void *buf, size_t len, size_t *done);
 int  vfs_seek(vfs_file_t *file, uint64_t pos);

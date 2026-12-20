@@ -18,7 +18,7 @@ Last updated: 2026-12-20
 - **M2 - paging and memory protection**: complete.
 - **M3 - platform and interrupt-controller modernization**: complete.
 - **M4 - execution model**: **complete** (kernel threads, preemptive scheduler, processes and address spaces, syscalls and privilege infrastructure, ELF loading and ring-3 user mode, Stage 6 verification).
-- **M5 - storage**: **Stage 4.4 complete** (rename); **Stage 4.3 complete** (unlink/rmdir); **Stage 4.2 complete** (mkdir + directory extension); **Stage 4.1 complete** (flush durability and FAT write ordering); **Stage 3 complete** (block layer + virtio-blk, partitions, VFS, FAT12/16/32 read/write, file descriptors, file syscalls, init process and same-image reboot persistence); later stages awaiting authorization.
+- **M5 - storage**: **Stage 5 complete** (truncation, LFN writes, integrity checker, VFS hardening, stress/persistence); **Stage 4.4 complete** (rename); **Stage 4.3 complete** (unlink/rmdir); **Stage 4.2 complete** (mkdir + directory extension); **Stage 4.1 complete** (flush durability and FAT write ordering); **Stage 3 complete** (block layer + virtio-blk, partitions, VFS, FAT12/16/32 read/write, file descriptors, file syscalls, init process and same-image reboot persistence); later stages awaiting authorization.
 
 ## M3 summary
 
@@ -198,10 +198,28 @@ Last updated: 2026-12-20
   flush failure. Init now renames a file created on the previous boot and the
   same-image reboot test checks it.
 
+## M5 Stage 5 summary
+
+- **Arbitrary truncation**: shrink to any size (cluster reclamation, EOC
+  termination, size metadata, flush ordering) and growth through the write
+  path with zero fill; `vfs_truncate` and `SYS_TRUNCATE = 16`.
+- **Long names on the write path**: LFN creation (validated sequence,
+  checksum, generated unique short names), deletion (whole run), rename;
+  malformed sequences rejected.
+- **Integrity checker**: `vfs_fsck` reports orphans, cross-links, invalid
+  entries, bad clusters and FAT-copy mismatches - detection only, never
+  repairs (verified the volume is unchanged).
+- **VFS hardening**: duplicate creation rejected, unmount releases the dentry
+  tree (verified zero heap growth over 10 mount cycles), mount rollback.
+- **Stress test**: 30 mixed create/write/read/rename/truncate/delete cycles
+  followed by a clean fsck.
+- Documented in `docs/fat-filesystem.md`, `docs/vfs-architecture.md`,
+  `docs/syscalls.md` and `docs/storage-architecture.md`.
+
 ## Build status
 
 - `.\build.ps1` - **passing**. Produces
-  `build/esp/EFI/BOOT/BOOTX64.EFI` (200,704 bytes, PE32+, EFI application,
+  `build/esp/EFI/BOOT/BOOTX64.EFI` (216,576 bytes, PE32+, EFI application,
   entry `efi_entry`), `build/user/hello.elf` (13,040 bytes),
   `build/user/init.elf` (9,112 bytes) and `build/zenox.iso` (8,624,128 bytes).
 - Toolchain: Clang 23.1.7, NASM 3.02, lld-link 23.1.7, QEMU 11.2.0, Python 3.15.
@@ -210,14 +228,14 @@ Last updated: 2026-12-20
 
 | Configuration | Result |
 |---|---|
-| ESP, 256 MiB | **23/23 boot checks**, 39/39 self-tests |
-| ISO, 256 MiB | **23/23 boot checks**, 39/39 self-tests |
-| ESP, 2048 MiB | **23/23 boot checks**, 39/39 self-tests |
-| ESP, 5120 MiB (RAM above 4 GiB) | **23/23 boot checks**, 39/39 self-tests |
-| ESP, `-smp 2` | **23/23 boot checks**, 39/39 self-tests |
-| ESP, `-cpu max` | **23/23 boot checks**, 39/39 self-tests |
+| ESP, 256 MiB | **23/23 boot checks**, 44/44 self-tests |
+| ISO, 256 MiB | **23/23 boot checks**, 44/44 self-tests |
+| ESP, 2048 MiB | **23/23 boot checks**, 44/44 self-tests |
+| ESP, 5120 MiB (RAM above 4 GiB) | **23/23 boot checks**, 44/44 self-tests |
+| ESP, `-smp 2` | **23/23 boot checks**, 44/44 self-tests |
+| ESP, `-cpu max` | **23/23 boot checks**, 44/44 self-tests |
 
-The 39 kernel self-test suites include strings, framebuffer, PMM, heap
+The 44 kernel self-test suites include strings, framebuffer, PMM, heap
 (slab/large/aligned/free/reuse/double-free), IDT (256 gates), timer rate
 accuracy (APIC vs PIT), RTC, CPUID/TSC, COM1/i8042, paging, protection and
 fault recovery, ACPI, APIC + vector registry, SMP topology, kernel threads,
@@ -227,7 +245,9 @@ ELF64 loader + validation, ring-3 user mode + process lifecycle, simultaneous
 user processes, syscall fuzzing, privilege/return-context validation, process
 lifecycle stress, concurrency soak, block storage + virtio-blk, partition tables (GPT/MBR), VFS + FAT12/16/32,
 file descriptors + file syscalls, file lifecycle + ENOSPC + fd limits, block flush +
-write ordering, directories (mkdir + extension), unlink + rmdir, rename (file + directory), and the C++ runtime.
+write ordering, directories (mkdir + extension), unlink + rmdir, rename (file + directory), arbitrary truncation, long file names (write path),
+filesystem integrity checker, VFS hardening, filesystem stress + integrity,
+and the C++ runtime.
 
 ## Verified limitations
 

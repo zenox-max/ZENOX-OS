@@ -210,6 +210,36 @@ second boot reopens and compares it byte for byte. Success requires both a
 clean shutdown and an exact payload match. This proves ordinary persistence
 across a clean reboot, not crash consistency.
 
+### Truncation to any size (M5 stage 5)
+
+- Shrink to 0 releases the chain (entry cleared, flushed, then the chain).
+- Shrink inside the chain keeps `ceil(size/cluster)` clusters, terminates the
+  kept tail with EOC, updates the directory size, flushes, then releases the
+  tail and flushes again.
+- Grow extends through the normal write path with zeroed data (reusing its
+  allocation, rollback and ordering).
+- Retained data is untouched; invalid targets are rejected.
+
+### Long names on the write path (M5 stage 5)
+
+- Creation, deletion and rename now handle LFN entries (lookup already did).
+- Short names are generated (uppercase 8.3, `~N` suffix when needed, collision
+  checked against existing entries); LFN entries carry the original name with
+  validated sequence numbers, last-entry flag and short-name checksum.
+- An LFN is used when the name does not fit 8.3 or contains lowercase.
+- Non-ASCII names are rejected (`EINVAL`).
+- Deletion marks the whole LFN run and the short entry deleted; rename writes
+  the new entry (LFN + short) first, then deletes the old run.
+- Malformed LFN sequences on disk are rejected with an I/O error, never
+  misread.
+
+### Integrity checker (M5 stage 5)
+
+`vfs_fsck` reports free/used clusters, orphan clusters (allocated but
+unreachable), cross-linked chains, invalid entries, bad clusters and differing
+FAT copies. It is **detection only** and never repairs; the self-test verifies
+that the volume is unmodified afterwards.
+
 ## Known limitations
 
 - Read-only: no writes, no file creation, no FSInfo updates.

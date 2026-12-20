@@ -351,6 +351,18 @@ static uint64_t sys_rename(uint64_t src, uint64_t dst, uint64_t a3,
     return zx_error(vfs_rename(ksrc, kdst));
 }
 
+static uint64_t sys_truncate(uint64_t path, uint64_t size, uint64_t a3,
+                             uint64_t a4, uint64_t a5, uint64_t a6)
+{
+    (void)a3; (void)a4; (void)a5; (void)a6;
+    char kpath[VFS_PATH_MAX];
+    int rc = copy_user_string(path, kpath, sizeof(kpath));
+    if (rc != VFS_OK) {
+        return zx_error(rc);
+    }
+    return zx_error(vfs_truncate(kpath, size));
+}
+
 static uint64_t sys_mkdir(uint64_t path, uint64_t mode, uint64_t a3,
                           uint64_t a4, uint64_t a5, uint64_t a6)
 {
@@ -501,4 +513,5 @@ void syscall_init(void)
     syscall_register(SYS_UNLINK, "unlink", sys_unlink);
     syscall_register(SYS_RMDIR,  "rmdir",  sys_rmdir);
     syscall_register(SYS_RENAME, "rename", sys_rename);
+    syscall_register(SYS_TRUNCATE, "truncate", sys_truncate);
 }

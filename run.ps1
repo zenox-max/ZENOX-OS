@@ -4,6 +4,7 @@ param(
     [switch]$Headless,
     [string]$Serial = 'stdio',
     [string]$Monitor = 'none',
+    [switch]$Iso,
     [switch]$FreshVars
 )
 
@@ -59,13 +60,19 @@ $QemuArgs = @(
     '-machine', 'q35',
     '-drive', "if=pflash,format=raw,readonly=on,file=$CodeFd",
     '-drive', "if=pflash,format=raw,file=$VarsRun",
-    '-drive', "format=raw,file=fat:rw:$EspDir",
     '-vga', 'std',
     '-net', 'none',
     '-serial', $Serial,
     '-monitor', $Monitor,
     '-no-reboot'
 )
+if ($Iso) {
+    $IsoFile = Join-Path $BuildDir 'zenox.iso'
+    if (-not (Test-Path $IsoFile)) { throw 'build\zenox.iso is missing. Run .\build.ps1 first.' }
+    $QemuArgs += @('-cdrom', $IsoFile)
+} else {
+    $QemuArgs += @('-drive', "format=raw,file=fat:rw:$EspDir")
+}
 if ($Headless) {
     $QemuArgs += @('-display', 'none')
 }

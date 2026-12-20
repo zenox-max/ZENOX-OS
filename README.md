@@ -1,0 +1,99 @@
+# ZenoxOS
+
+ZenoxOS (the product name shown in the boot UI is **ZENOX OS**) is a
+lightweight, highly customizable hybrid PC operating system for x86-64.
+
+This repository currently contains the **independent kernel research track**:
+a freestanding, UEFI-booted kernel written in C11 and NASM with its own boot
+path, console, memory manager, interrupt controller, drivers and shell. The
+practical Linux-kernel-based distribution track (desktop shell, compatibility
+runtimes, customization marketplace) is a separate, later effort and is not in
+this repository yet.
+
+## Current status
+
+Verified on this machine (QEMU + OVMF, q35):
+
+- Boots from a FAT ESP directory **and** from a generated UEFI ISO.
+- Boot integration test: **16/16 checks passed**, at 256 MiB and 2048 MiB.
+- Kernel self-tests: **9/9 passed** (strings, framebuffer, PMM, heap, IDT,
+  timer, RTC, CPUID/TSC, I/O controllers).
+- Interactive shell with line editing, history, tab completion and 12 commands:
+  `help about clear cpu date echo logo mem poweroff reboot selftest uptime`.
+- Not yet present: paging, user mode, scheduler, storage, networking, desktop.
+
+See [PROJECT_STATUS.md](PROJECT_STATUS.md) for the detailed, evidence-based
+status.
+
+## Requirements
+
+- Windows with PowerShell (the build and run scripts are PowerShell).
+- LLVM/Clang with `lld-link` (tested with Clang 23.1.7).
+- NASM (tested with 3.02).
+- QEMU for x86_64 (tested with 11.2.0). OVMF's x86_64 code image ships with QEMU.
+- Python 3 (for the boot test, ISO generator and skills validator).
+
+## Build
+
+```powershell
+.\build.ps1
+```
+
+Produces:
+
+- `build\esp\EFI\BOOT\BOOTX64.EFI` - the kernel as a PE32+ EFI application.
+- `build\zenox.iso` - a UEFI-bootable ISO9660 image with an El Torito FAT image.
+
+## Run
+
+```powershell
+.\run.ps1                 # interactive QEMU, 2 GB RAM, serial on stdio
+.\run.ps1 -Iso            # boot the ISO through the CD-ROM
+.\run.ps1 -MemoryMB 512    # smaller guest
+.\run.ps1 -Headless -Serial file:C:/tmp/serial.log
+```
+
+OVMF firmware comes from the QEMU installation (the writable NVRAM store is
+created blank in `build\`). Use `-FreshVars` to reset it.
+
+## Test
+
+```powershell
+python tools\test_boot.py             # full boot integration test (ESP)
+python tools\test_boot.py --iso       # same test, booting the ISO
+python tools\test_boot.py --memory 2048
+python tools\validate_skills.py       # OpenCode skills library
+```
+
+The harness boots headless, drives the shell over a TCP serial chardev and the
+PS/2 keyboard through the QEMU monitor, runs every shell command, executes the
+self-tests, captures a framebuffer screenshot and powers the machine off via
+ACPI. Artifacts: `build\serial.log`, `build\screen.png`.
+
+## Layout
+
+```
+src/                 kernel sources (C11 + NASM)
+  arch/              interrupt stubs and CPU helpers
+  boot.c, efi.h      UEFI boot phase
+  kernel.c           kernel entry and init order
+  console/gfx/font   framebuffer text console
+  memory             physical page allocator + kernel heap
+  cpu                GDT, IDT, 8259 PIC, panic handler
+  timer/keyboard/serial/rtc/power   drivers
+  shell              interactive shell and self-tests
+tools/               test harness, ISO generator, skills validator
+docs/                architecture and engineering documentation
+.opencode/skills/    project-specific OpenCode skills
+build/               generated artifacts (git-ignored)
+build.ps1, run.ps1   build and run entry points
+```
+
+## Documentation
+
+- [docs/architecture.md](docs/architecture.md) - system architecture and invariants.
+- [docs/boot-sequence.md](docs/boot-sequence.md) - firmware to shell, step by step.
+- [docs/memory-layout.md](docs/memory-layout.md) - memory model and measured usage.
+- [docs/cpp-freestanding-plan.md](docs/cpp-freestanding-plan.md) - decisions for the C++ foundation.
+- [docs/skills-library.md](docs/skills-library.md) - the project's OpenCode skills.
+- [PROJECT_STATUS.md](PROJECT_STATUS.md) - verified status, known bugs and next steps.

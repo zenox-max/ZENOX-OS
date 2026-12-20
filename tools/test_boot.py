@@ -6,7 +6,7 @@ drives the shell over the serial port and the PS/2 keyboard (via the QEMU
 monitor), captures a framebuffer screenshot, and powers the machine off
 through the shell's `poweroff` command.
 
-Usage:  python tools/test_boot.py [--qemu PATH] [--memory MiB]
+Usage:  python tools/test_boot.py [--qemu PATH] [--memory MiB] [--iso]
 Outputs: build/serial.log, build/screen.ppm, build/screen.png
 """
 import argparse
@@ -228,6 +228,7 @@ def main():
     ap.add_argument("--memory", type=int, default=256, help="guest RAM in MiB (default 256)")
     ap.add_argument("--monitor-port", type=int, default=4567)
     ap.add_argument("--serial-port", type=int, default=4568)
+    ap.add_argument("--iso", action="store_true", help="boot build/zenox.iso from CD-ROM instead of the ESP directory")
     ap.add_argument("--boot-timeout", type=float, default=120.0)
     args = ap.parse_args()
 
@@ -254,7 +255,15 @@ def main():
         "-machine", "q35",
         "-drive", "if=pflash,format=raw,readonly=on,file=%s" % code_fd,
         "-drive", "if=pflash,format=raw,file=%s" % vars_test,
-        "-drive", "format=raw,file=fat:rw:%s" % ESP,
+    ]
+    if args.iso:
+        iso = os.path.join(BUILD, "zenox.iso")
+        if not os.path.isfile(iso):
+            raise SystemExit("missing %s - run python tools/make_iso.py first" % iso)
+        cmd += ["-cdrom", iso]
+    else:
+        cmd += ["-drive", "format=raw,file=fat:rw:%s" % ESP]
+    cmd += [
         "-vga", "std",
         "-net", "none",
         "-display", "none",

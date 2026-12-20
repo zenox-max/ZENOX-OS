@@ -34,6 +34,7 @@ $Nasm = Find-Tool -Name 'nasm' -EnvVar 'ZENOX_NASM' -Candidates @(
     'C:\Program Files\NASM\nasm.exe',
     'C:\Program Files (x86)\NASM\nasm.exe'
 )
+$Python = Find-Tool -Name 'python' -EnvVar 'ZENOX_PYTHON' -Candidates @()
 
 $BuildDir = Join-Path $Root 'build'
 $ObjDir   = Join-Path $BuildDir 'obj'
@@ -107,3 +108,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Link failed' }
 
 $size = (Get-Item $OutEfi).Length
 Write-Host ("Built {0} ({1:N0} bytes) -> {2}" -f 'BOOTX64.EFI', $size, $OutEfi)
+
+$Iso = Join-Path $BuildDir 'zenox.iso'
+& $Python (Join-Path $Root 'tools\make_iso.py') --esp $EspDir --output $Iso
+if ($LASTEXITCODE -ne 0) { throw 'ISO generation failed' }

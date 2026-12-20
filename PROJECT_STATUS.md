@@ -5,70 +5,89 @@ Last updated: 2026-12-20
 ## Tracks
 
 - **Independent kernel research track** - the custom UEFI-booted x86-64 kernel
-  in this repository (`src/`, `build.ps1`, `run.ps1`).
+  in this repository. Active.
 - **Practical distribution track** - a Linux-kernel-based ZenoxOS with the
-  desktop, compatibility layers and customization ecosystem. Not present in
-  this repository yet.
+  desktop, compatibility layers and customization ecosystem. Not started; not
+  part of this repository.
 
-## Current milestone
+## Milestone 0 (foundation) - COMPLETE
 
-Kernel research milestone 1: a minimal, genuine ZenoxOS bootable system
-(x86-64, UEFI, reproducible build, boot identity, safe error handling).
+- [x] Repository audit and implementation plan (`docs/architecture.md`).
+- [x] Git repository initialized, baseline commit created, `.gitignore` added.
+- [x] Boot hang root-caused and fixed (see below).
+- [x] Repeatable booting in QEMU/OVMF from the ESP directory.
+- [x] Boot diagnostics: image base/size/firmware in the serial boot banner,
+      detailed panic dumps, serial mirror of all console output.
+- [x] ISO generation (`tools/make_iso.py`, no external tools) and ISO boot.
+- [x] Architecture, boot-sequence and memory-layout documentation.
+- [x] C++ freestanding decisions prepared (`docs/cpp-freestanding-plan.md`).
 
 ## Build status
 
 - `.\build.ps1` - **passing**. Produces
-  `build/esp/EFI/BOOT/BOOTX64.EFI` (PE32+, subsystem EFI application, entry
-  `efi_entry`) with Clang 23.1.7, NASM 3.02 and lld-link.
-- Toolchain installed on this machine: LLVM 23.1.7, NASM 3.02, QEMU 11.2.0.
+  `build/esp/EFI/BOOT/BOOTX64.EFI` (44,032 bytes, PE32+, subsystem EFI
+  application, entry `efi_entry`) and `build/zenox.iso` (8,486,912 bytes).
+- Toolchain: Clang 23.1.7, NASM 3.02, lld-link 23.1.7, QEMU 11.2.0, Python 3.15.
 
-## Test status
+## Test results (verified)
 
-- `python tools\test_boot.py` - **FAILING**. QEMU + OVMF starts and the
-  firmware executes, but the ZenoxOS shell prompt never appears on the serial
-  console; the serial log is empty. The EFI application's load/handoff path is
-  under investigation. No boot success is claimed until this passes.
-- `python tools\validate_skills.py` - **passing** (20 skills).
+| Test | Result |
+|---|---|
+| `python tools\test_boot.py` (ESP, 256 MiB) | **16/16 checks passed** |
+| `python tools\test_boot.py --iso` | **16/16 checks passed** |
+| `python tools\test_boot.py --memory 2048` | **16/16 checks passed** |
+| Kernel `selftest` | **9/9 suites passed** |
+| `python tools\validate_skills.py` | 20 skills valid |
 
-## Completed
+The boot test covers: shell prompt, boot log, all shell commands, RTC,
+self-tests, PS/2 keyboard injection, framebuffer screenshot (1280x720) and ACPI
+poweroff.
 
-- UEFI boot phase: GOP mode selection, memory-map capture, ACPI RSDP lookup,
-  `ExitBootServices` retry loop and `boot_info_t` handoff.
-- Kernel core: framebuffer console, PMM bitmap allocator + bump heap,
-  GDT/IDT/8259 PIC, PIT timer, PS/2 keyboard, 16550 serial, CMOS RTC,
-  ACPI power off/reset.
-- Interactive shell with line editing, history, tab completion and commands
-  `help about clear cpu date echo logo mem poweroff reboot selftest uptime`.
-- Kernel self-test suite (strings, framebuffer, PMM, heap, IDT, timer, RTC,
-  CPUID/TSC, I/O controllers).
-- Skills Library: 20 skills in `.opencode/skills/` (2 preserved, 18 added),
-  documented in `docs/skills-library.md`.
+## Bugs found and fixed in M0
 
-## In progress
+1. **OVMF hang on the default `pc` machine** - the 4 MiB pflash layout does not
+   work on i440fx. Fixed by pinning `-machine q35`.
+2. **Triple fault in `gdt_flush`** - data segment registers were loaded with the
+   code selector `0x08`, causing `#GP(8)` before the IDT existed. Fixed in
+   `src/arch/cpu.asm`.
+3. **Serial input loss on bursts** - edge-triggered IRQ4 plus a 16550 FIFO; the
+   Windows stdio chardev also drops bytes. Fixed with an IIR-driven drain, a
+   polling fallback, ELCR level configuration, and a TCP serial chardev in the
+   test harness.
+4. **Test assertion bugs** - the RTC regex and the keyboard prompt assumption
+   were corrected.
 
-- Diagnosing why OVMF does not reach the ZenoxOS shell (boot hang).
+## Known bugs / limitations
 
-## Pending
+- No paging, no user mode, no scheduler, no storage, no networking, no SMP.
+- PMM is limited to the first 4 GiB of physical memory.
+- The kernel heap is a bump allocator with no free.
+- Serial bulk paste is still limited by the RX ring (128 events); not required
+  for M0.
+- The `tools/ovmf` firmware blobs are no longer used (QEMU's firmware is used
+  instead) and can be removed after review.
 
-- Fix the boot path and get `tools/test_boot.py` to `ALL CHECKS PASSED`.
-- Capture a framebuffer screenshot and verify keyboard input end to end.
-- Paging, user mode, scheduler, storage, network, desktop (long term).
-- ISO generation and installer media.
-- C++ adoption decision for new kernel components (requires authorization;
-  existing code is C11).
+## Next milestone (M1) - proposed, not started
 
-## Known bugs
+C++ freestanding foundation, per `docs/cpp-freestanding-plan.md`:
 
-- Boot hang described above: QEMU/OVMF runs, no ZenoxOS serial output.
+1. Add C++ flags to `build.ps1` for `.cpp` files.
+2. Implement the minimal runtime (`operator new/delete`, `__cxa_pure_virtual`,
+   guard stubs or a policy that forbids them).
+3. Convert one well-tested module as a pilot.
+4. Extend `selftest` with a C++-specific test (vtable, template, allocation).
+5. Keep both boot tests green and record the image-size delta.
+
+M2 and later: paging/protection, APIC/SMP, processes and syscalls, storage and
+VFS, networking, desktop bridge.
 
 ## Dependencies
 
-- LLVM/Clang + lld-link, NASM, QEMU, OVMF CODE/VARS blobs in `tools/ovmf/`.
-- Python 3 for the test and validation scripts.
+- LLVM/Clang + lld-link, NASM, QEMU (with its OVMF code image), Python 3, Git.
 
 ## Language policy
 
-The existing kernel is C11 + NASM. The project directive specifies C++ and
-Assembly for the first milestone; no language migration was performed during
-the Skills Library task. New code follows the language of the files it touches
-unless the maintainer authorizes a migration.
+Existing kernel code is C11 + NASM. The project directive specifies C++ and
+Assembly for the first milestone. The migration policy (C++ for new components,
+existing C preserved) is documented in `docs/cpp-freestanding-plan.md` and
+awaits approval before M1 work begins.

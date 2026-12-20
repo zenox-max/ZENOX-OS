@@ -49,8 +49,9 @@ kernel core  src/kernel.c
 8. **Build is the contract.** C is C11 with `-Werror`, Windows x64 ABI, no red zone, no
    SSE (`-mgeneral-regs-only`). Nasm objects use `-f win64`. Linker: `lld-link
    /subsystem:efi_application /entry:efi_entry /nodefaultlib`.
-   Note: the `kernel-development` skill.json says "C++", but the actual codebase is C11;
-   keep new code in C unless the user explicitly asks to introduce C++.
+   Note: the kernel is mostly C11. Since M1, new components may use freestanding
+   C++20 under `docs/cpp-freestanding-plan.md`; migrate a module only when it is
+   touched and tested.
 
 ## Repository layout
 

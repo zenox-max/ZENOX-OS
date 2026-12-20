@@ -3,6 +3,10 @@
 #include <stddef.h>
 #include "bootinfo.h"
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 #define PAGE_SIZE 4096u
 
 typedef struct {
@@ -28,3 +32,7 @@ void     *kzalloc(size_t size);
 void      pmm_stats(mem_stats_t *out);
 void      pmm_type_pages(uint64_t pages[16]);
 const char *pmm_type_name(uint32_t type);
+
+#ifdef __cplusplus
+}
+#endif

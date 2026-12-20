@@ -4,6 +4,10 @@
 #include <stdarg.h>
 #include <stdbool.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /* ZENOX UI palette (0xRRGGBB) */
 #define ZX_COLOR_BG      0x0A0F1C
 #define ZX_COLOR_BAR     0x111A2E
@@ -46,3 +50,7 @@ void     con_clear_eol(void);
 
 /* Top/bottom bars and the live status readout. */
 void     con_update_status(uint64_t uptime_seconds, uint64_t free_mib);
+
+#ifdef __cplusplus
+}
+#endif

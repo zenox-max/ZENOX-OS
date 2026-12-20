@@ -4,11 +4,11 @@ ZenoxOS (the product name shown in the boot UI is **ZENOX OS**) is a
 lightweight, highly customizable hybrid PC operating system for x86-64.
 
 This repository currently contains the **independent kernel research track**:
-a freestanding, UEFI-booted kernel written in C11 and NASM with its own boot
-path, console, memory manager, interrupt controller, drivers and shell. The
-practical Linux-kernel-based distribution track (desktop shell, compatibility
-runtimes, customization marketplace) is a separate, later effort and is not in
-this repository yet.
+a freestanding, UEFI-booted kernel written in C11, C++20 and NASM with its own
+boot path, console, memory manager, interrupt controller, drivers and shell.
+The practical Linux-kernel-based distribution track (desktop shell,
+compatibility runtimes, customization marketplace) is a separate, later effort
+and is not in this repository yet.
 
 ## Current status
 
@@ -16,8 +16,8 @@ Verified on this machine (QEMU + OVMF, q35):
 
 - Boots from a FAT ESP directory **and** from a generated UEFI ISO.
 - Boot integration test: **16/16 checks passed**, at 256 MiB and 2048 MiB.
-- Kernel self-tests: **9/9 passed** (strings, framebuffer, PMM, heap, IDT,
-  timer, RTC, CPUID/TSC, I/O controllers).
+- Kernel self-tests: **10/10 passed** (strings, framebuffer, PMM, heap, IDT,
+  timer, RTC, CPUID/TSC, I/O controllers, C++ freestanding runtime).
 - Interactive shell with line editing, history, tab completion and 12 commands:
   `help about clear cpu date echo logo mem poweroff reboot selftest uptime`.
 - Not yet present: paging, user mode, scheduler, storage, networking, desktop.

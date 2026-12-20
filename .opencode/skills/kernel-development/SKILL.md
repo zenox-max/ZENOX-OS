@@ -5,16 +5,19 @@ description: C11 kernel engineering for ZenoxOS (x86_64, UEFI-booted, freestandi
 
 # ZenoxOS Kernel Development
 
-All kernel code is freestanding C11 compiled with `clang --target=x86_64-unknown-windows-msvc`
-and linked by `lld-link` as a PE32+ EFI application. There is no libc, no runtime,
+Kernel code is freestanding C11, with new components allowed to use
+freestanding C++20 since M1 (see `docs/cpp-freestanding-plan.md`). It is
+compiled with `clang --target=x86_64-unknown-windows-msvc` and linked by
+`lld-link` as a PE32+ EFI application. There is no libc, no hosted C++ runtime,
 and no virtual memory: physical addresses are used directly as pointers.
 
 ## Ground rules
 
 - **Windows x64 ABI everywhere.** UEFI calls use `EFIAPI` (`__attribute__((ms_abi))`).
   Preserve RBX, RBP, RDI, RSI, RSP, R12-R15; arguments are RCX, RDX, R8, R9.
-- **Build flags are not negotiable** (`build.ps1`): `-ffreestanding -fno-stack-protector
-  -mno-red-zone -mgeneral-regs-only -fno-builtin -fno-unwind-tables -O2 -std=c11 -Wall -Wextra -Werror`.
+- **Build flags are not negotiable** (`build.ps1`): C uses `-ffreestanding -fno-stack-protector
+  -mno-red-zone -mgeneral-regs-only -fno-builtin -fno-unwind-tables -O2 -std=c11 -Wall -Wextra -Werror`;
+  C++ adds `-std=c++20 -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -nostdinc++`.
   No SSE/AVX, no floating point, no red zone, warnings are errors.
 - **Only static storage survives firmware handover.** After `ExitBootServices()` any
   pointer obtained from Boot Services (except what `boot.c` copied into static buffers)

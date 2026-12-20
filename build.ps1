@@ -66,17 +66,47 @@ $CFlags = @(
     '-Werror'
 )
 
+$CxxFlags = @(
+    '--target=x86_64-unknown-windows-msvc',
+    '-ffreestanding',
+    '-fno-stack-protector',
+    '-mno-red-zone',
+    '-mgeneral-regs-only',
+    '-fno-builtin',
+    '-fno-unwind-tables',
+    '-fno-asynchronous-unwind-tables',
+    '-fno-ident',
+    '-fno-exceptions',
+    '-fno-rtti',
+    '-fno-threadsafe-statics',
+    '-fno-use-cxa-atexit',
+    '-nostdinc++',
+    '-O2',
+    '-std=c++20',
+    '-Wall',
+    '-Wextra',
+    '-Werror'
+)
+
 Write-Host "Toolchain : $(& $Clang --version | Select-Object -First 1)"
 Write-Host "Linker    : $LldLink"
 Write-Host "Assembler : $(& $Nasm -v)"
 
 $Objects = New-Object System.Collections.Generic.List[string]
-$Sources = Get-ChildItem -Path (Join-Path $Root 'src') -Filter '*.c' | Sort-Object Name
+$CSources = Get-ChildItem -Path (Join-Path $Root 'src') -Filter '*.c' | Sort-Object Name
+$CxxSources = Get-ChildItem -Path (Join-Path $Root 'src') -Filter '*.cpp' | Sort-Object Name
 
-foreach ($src in $Sources) {
+foreach ($src in $CSources) {
     $obj = Join-Path $ObjDir ($src.BaseName + '.obj')
     & $Clang @CFlags -c $src.FullName -o $obj
     if ($LASTEXITCODE -ne 0) { throw "C compile failed: $($src.Name)" }
+    $Objects.Add($obj) | Out-Null
+}
+
+foreach ($src in $CxxSources) {
+    $obj = Join-Path $ObjDir ($src.BaseName + '.obj')
+    & $Clang @CxxFlags -c $src.FullName -o $obj
+    if ($LASTEXITCODE -ne 0) { throw "C++ compile failed: $($src.Name)" }
     $Objects.Add($obj) | Out-Null
 }
 

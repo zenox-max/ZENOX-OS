@@ -13,6 +13,7 @@
 #include "keys.h"
 #include "kernel.h"
 #include "version.h"
+#include "cpp_selftest.h"
 #include "efi.h"
 #include <stdbool.h>
 
@@ -577,6 +578,15 @@ static int cmd_selftest(int argc, char **argv)
     test_rtc();
     test_cpu();
     test_io();
+
+    int cpp_failures = cpp_selftest();
+    char cpp_detail[64];
+    if (cpp_failures == 0) {
+        ksnprintf(cpp_detail, sizeof(cpp_detail), "vtable, template, constexpr, new/delete");
+    } else {
+        ksnprintf(cpp_detail, sizeof(cpp_detail), "failure bitmask 0x%x", (unsigned)cpp_failures);
+    }
+    test_report(cpp_failures == 0, "C++ freestanding runtime", cpp_detail);
 
     kprintf("\n");
     if (g_test_fail == 0) {

@@ -19,7 +19,8 @@ because a directory or a plan exists.
 
 ZenoxOS boots as a UEFI application and then abandons firmware services. It is
 a single-address-space, single-CPU, ring-0 kernel: the shell is the only
-"userspace" today, running in the same address space.
+"userspace" today, running in the same address space. Kernel code is C11 and
+C++20 (freestanding subset, see `docs/cpp-freestanding-plan.md`) plus NASM.
 
 ```
 UEFI firmware (QEMU's edk2/OVMF)
@@ -53,6 +54,7 @@ kernel                src/kernel.c      zenox_entry(), init order
 | RTC | `rtc.c/.h` | CMOS UTC date/time |
 | Power | `power.c/.h` | ACPI S5 poweroff, reset |
 | Shell | `shell.c/.h` | Editor, history, completion, commands, self-tests |
+| C++ runtime | `cpp_runtime.cpp`, `cpp_selftest.cpp/.h` | Global new/delete, pure-virtual panic, guard stubs, C++ self-test |
 | Library | `string.c/.h`, `io.h` | Freestanding string/memory and port I/O helpers |
 
 ## Execution model
@@ -89,8 +91,10 @@ kernel                src/kernel.c      zenox_entry(), init order
 
 ## Build and boot artifacts
 
-- Compiler: `clang --target=x86_64-unknown-windows-msvc`, freestanding C11,
-  Microsoft x64 ABI, no red zone, no SSE (`-mgeneral-regs-only`), `-Werror`.
+- Compiler: `clang --target=x86_64-unknown-windows-msvc`, freestanding C11 for
+  `.c` files and freestanding C++20 for `.cpp` files (no exceptions, RTTI,
+  threadsafe statics or hosted C++ library), Microsoft x64 ABI, no red zone, no
+  SSE (`-mgeneral-regs-only`), `-Werror`.
 - Assembler: NASM `-f win64`.
 - Linker: `lld-link /subsystem:efi_application /entry:efi_entry /nodefaultlib`.
 - ESP: `build/esp/EFI/BOOT/BOOTX64.EFI`.

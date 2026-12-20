@@ -1,7 +1,8 @@
 # ZenoxOS C++ Freestanding Plan
 
-Status: **proposal** for milestone M1. Nothing in this document is implemented
-yet. The current kernel is entirely C11 + NASM; no C++ translation unit exists.
+Status: **implemented in M1**. The decisions in this document are now project
+policy; the implementation record at the end lists the verified evidence. The
+kernel still contains mostly C11 code, migrated incrementally.
 
 ## Goal
 
@@ -124,3 +125,42 @@ from assumptions.
    `.init_array` invocation.
 3. Approve Microsoft x64 ABI only (no syscall/other ABI work in M1).
 4. Choose the pilot module.
+
+## M1 implementation record (approved and completed)
+
+Decisions: C++20, no global constructors, Microsoft x64 ABI only, pilot module
+`timer`.
+
+Implemented:
+
+- `build.ps1` compiles `.c` files as C11 and `.cpp` files as C++20 with the
+  agreed flags (`-fno-exceptions -fno-rtti -fno-threadsafe-statics
+  -fno-use-cxa-atexit -nostdinc++`), linked by the same `lld-link` invocation.
+- `src/cpp_runtime.cpp`: global `operator new/new[]/delete/delete[]` (sized and
+  unsized) over `kmalloc`, `__cxa_pure_virtual` (panic), and single-threaded
+  `__cxa_guard_acquire/release/abort`.
+- `src/timer.cpp`: the pilot conversion. Public C ABI preserved via
+  `extern "C"` guards in `timer.h`; internal state in an anonymous namespace
+  with `constexpr` constants.
+- `src/cpp_selftest.cpp`: vtable/virtual dispatch, template instantiation,
+  `constexpr`/`static_assert`, scalar and array `new`/`delete`.
+- `cpp_selftest` is part of the shell's `selftest` command.
+
+Verification evidence:
+
+| Check | Result |
+|---|---|
+| `.\build.ps1` | passes, image 44,032 -> **44,544 bytes (+512)** |
+| `llvm-nm -u` on C++ objects | only `kmalloc`, `kprintf`, and global operator new/delete |
+| PE sections | `.text`, `.rdata`, `.data` only - no `.pdata`, `.xdata`, `.init_array` |
+| `python tools\test_boot.py` | 16/16 checks passed |
+| `python tools\test_boot.py --iso` | 16/16 checks passed |
+| Kernel `selftest` | **10/10 suites passed** (was 9) |
+
+Open items for later milestones:
+
+- `operator delete` is a no-op until the heap gains `kfree`.
+- Guard functions assume a single thread; revisit when the scheduler lands (M4).
+- Aligned/nothrow `new` overloads are not provided until code needs them.
+- Global constructors remain forbidden; if that policy changes, `.init_array`
+  must be invoked explicitly in `zenox_entry`.

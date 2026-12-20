@@ -1,6 +1,10 @@
 #pragma once
 #include <stdint.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 #define TIMER_HZ 100u /* PIT channel 0 tick rate */
 
 void     timer_init(void);
@@ -10,3 +14,7 @@ uint64_t timer_seconds(void);
 void     timer_wait_ticks(uint64_t n);
 void     timer_calibrate_tsc(void);
 uint64_t timer_tsc_khz(void);
+
+#ifdef __cplusplus
+}
+#endif

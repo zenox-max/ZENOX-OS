@@ -22,10 +22,21 @@ Last updated: 2026-12-20
 - [x] Architecture, boot-sequence and memory-layout documentation.
 - [x] C++ freestanding decisions prepared (`docs/cpp-freestanding-plan.md`).
 
+## Milestone 1 (C++ freestanding foundation) - COMPLETE
+
+- [x] C++20 compilation for `.cpp` files with the approved freestanding flags.
+- [x] Minimal runtime: global `new`/`delete` over `kmalloc`, `__cxa_pure_virtual`,
+      single-threaded guard stubs.
+- [x] Pilot conversion: `src/timer.c` -> `src/timer.cpp` with the C ABI preserved.
+- [x] C++ self-test (vtable, template, constexpr, new/delete) integrated into the
+      shell `selftest` command.
+- [x] Both boot paths green, image-size delta recorded (+512 bytes).
+- [x] Policy and evidence recorded in `docs/cpp-freestanding-plan.md`.
+
 ## Build status
 
 - `.\build.ps1` - **passing**. Produces
-  `build/esp/EFI/BOOT/BOOTX64.EFI` (44,032 bytes, PE32+, subsystem EFI
+  `build/esp/EFI/BOOT/BOOTX64.EFI` (44,544 bytes, PE32+, subsystem EFI
   application, entry `efi_entry`) and `build/zenox.iso` (8,486,912 bytes).
 - Toolchain: Clang 23.1.7, NASM 3.02, lld-link 23.1.7, QEMU 11.2.0, Python 3.15.
 
@@ -36,7 +47,7 @@ Last updated: 2026-12-20
 | `python tools\test_boot.py` (ESP, 256 MiB) | **16/16 checks passed** |
 | `python tools\test_boot.py --iso` | **16/16 checks passed** |
 | `python tools\test_boot.py --memory 2048` | **16/16 checks passed** |
-| Kernel `selftest` | **9/9 suites passed** |
+| Kernel `selftest` | **10/10 suites passed** |
 | `python tools\validate_skills.py` | 20 skills valid |
 
 The boot test covers: shell prompt, boot log, all shell commands, RTC,
@@ -61,25 +72,27 @@ poweroff.
 
 - No paging, no user mode, no scheduler, no storage, no networking, no SMP.
 - PMM is limited to the first 4 GiB of physical memory.
-- The kernel heap is a bump allocator with no free.
-- Serial bulk paste is still limited by the RX ring (128 events); not required
-  for M0.
+- The kernel heap is a bump allocator with no free; C++ `operator delete` is a
+  no-op until `kfree` exists.
+- C++ static guards are single-threaded and must be revisited when the
+  scheduler lands.
+- Serial bulk paste is still limited by the RX ring (128 events).
 - The `tools/ovmf` firmware blobs are no longer used (QEMU's firmware is used
   instead) and can be removed after review.
 
-## Next milestone (M1) - proposed, not started
+## Next milestone (M2) - proposed, awaiting authorization
 
-C++ freestanding foundation, per `docs/cpp-freestanding-plan.md`:
+Paging and protection:
 
-1. Add C++ flags to `build.ps1` for `.cpp` files.
-2. Implement the minimal runtime (`operator new/delete`, `__cxa_pure_virtual`,
-   guard stubs or a policy that forbids them).
-3. Convert one well-tested module as a pilot.
-4. Extend `selftest` with a C++-specific test (vtable, template, allocation).
-5. Keep both boot tests green and record the image-size delta.
+1. Build kernel page tables with a documented address-space layout.
+2. Mark code RX, rodata R, data RW and stacks NX; add guard pages.
+3. Handle page faults with useful diagnostics.
+4. Move the heap to a slab/buddy allocator with `kfree`.
+5. Extend `selftest` with mapping, protection and fault tests.
+6. Keep the boot tests green on ESP and ISO.
 
-M2 and later: paging/protection, APIC/SMP, processes and syscalls, storage and
-VFS, networking, desktop bridge.
+Later: APIC/SMP, processes and syscalls, storage and VFS, networking, desktop
+bridge.
 
 ## Dependencies
 
@@ -87,7 +100,8 @@ VFS, networking, desktop bridge.
 
 ## Language policy
 
-Existing kernel code is C11 + NASM. The project directive specifies C++ and
-Assembly for the first milestone. The migration policy (C++ for new components,
-existing C preserved) is documented in `docs/cpp-freestanding-plan.md` and
-awaits approval before M1 work begins.
+Existing kernel code is C11 + NASM. Since M1, new kernel components may be
+written in C++20 under the freestanding policy in
+`docs/cpp-freestanding-plan.md` (no hosted library, exceptions or RTTI). The
+pilot conversion of `timer` is complete and verified; C code is migrated only
+when a module is touched and tested, never in a big-bang rewrite.

@@ -44,22 +44,22 @@ void *operator new[](size_t size)
 
 void operator delete(void *p) noexcept
 {
-    (void)p; /* the kernel bump heap cannot free yet */
+    kfree(p);
 }
 
 void operator delete[](void *p) noexcept
 {
-    ::operator delete(p);
+    kfree(p);
 }
 
 void operator delete(void *p, size_t) noexcept
 {
-    ::operator delete(p);
+    kfree(p);
 }
 
 void operator delete[](void *p, size_t) noexcept
 {
-    ::operator delete[](p);
+    kfree(p);
 }
 
 extern "C" void __cxa_pure_virtual(void)

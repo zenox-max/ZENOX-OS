@@ -320,8 +320,29 @@ static int cmd_mem(int argc, char **argv)
     kprintf("  PMM allocations    : %llu pages live, %llu peak, %llu failed\n",
             (unsigned long long)s.alloc_pages, (unsigned long long)s.alloc_peak_pages,
             (unsigned long long)s.alloc_failures);
-    kprintf("  Kernel heap        : %llu bytes handed out, %llu pages from the PMM\n",
-            (unsigned long long)s.heap_bytes, (unsigned long long)s.heap_chunk_pages);
+    char mp[32];
+    fmt_mib(mp, sizeof(mp), s.max_phys_bytes);
+    kprintf("  Addressable limit  : %12s  (bitmap %llu KiB, %s)\n", mp,
+            (unsigned long long)(s.bitmap_bytes / 1024u),
+            s.bitmap_dynamic ? "in RAM" : "static 4 GiB fallback");
+
+    kprintf("\n");
+    con_set_color(ZX_COLOR_ACCENT);
+    kprintf("Kernel heap (slab + page runs)\n");
+    con_reset_color();
+    char live[32], peak[32];
+    fmt_mib(live, sizeof(live), s.heap_live_bytes);
+    fmt_mib(peak, sizeof(peak), s.heap_peak_bytes);
+    kprintf("  Live               : %12s  (%llu allocations)\n", live,
+            (unsigned long long)s.heap_live_allocs);
+    kprintf("  Peak               : %12s\n", peak);
+    kprintf("  Lifetime           : %llu allocations, %llu frees\n",
+            (unsigned long long)s.heap_total_allocs, (unsigned long long)s.heap_total_frees);
+    kprintf("  Backing pages      : %llu slab, %llu large\n",
+            (unsigned long long)s.heap_slab_pages, (unsigned long long)s.heap_large_pages);
+    kprintf("  Errors             : %llu failures, %llu invalid frees, %llu double frees\n",
+            (unsigned long long)s.heap_failures, (unsigned long long)s.heap_invalid_frees,
+            (unsigned long long)s.heap_double_frees);
 
     kprintf("\n");
     con_set_color(ZX_COLOR_ACCENT);
@@ -469,22 +490,80 @@ static void test_pmm(void)
 
 static void test_heap(void)
 {
+    mem_stats_t before, after;
+    pmm_stats(&before);
+
+    bool ok = true;
     uint8_t *a = (uint8_t *)kzalloc(200);
-    uint8_t *b = (uint8_t *)kmalloc(100);
-    bool ok = a != NULL && b != NULL && a != b;
-    if (ok) {
+    uint8_t *b = (uint8_t *)kmalloc(64);
+    uint8_t *c = (uint8_t *)kmalloc(3000);
+    void    *aligned = kmalloc_aligned(100, 4096);
+
+    if (!a || !b || !c || !aligned || a == b || b == c) {
+        ok = false;
+    }
+    if (((uintptr_t)a % 16) || ((uintptr_t)b % 16) || ((uintptr_t)c % 16) ||
+        ((uintptr_t)aligned % 4096)) {
+        ok = false;
+    }
+    if (a && b && c && aligned) {
         for (int i = 0; i < 200; i++) {
             if (a[i] != 0) {
                 ok = false;
                 break;
             }
         }
-        memset(b, 0x3C, 100);
-        if (a[0] != 0 || a[199] != 0 || b[0] != 0x3C || b[99] != 0x3C) {
+        memset(b, 0x3C, 64);
+        memset(c, 0xA5, 3000);
+        if (b[0] != 0x3C || b[63] != 0x3C || c[0] != 0xA5 || c[2999] != 0xA5) {
             ok = false;
         }
     }
-    test_report(ok, "kernel heap", "kzalloc(200) + kmalloc(100) R/W ok");
+
+    kfree(a);
+    kfree(b);
+    kfree(c);
+    kfree(aligned);
+
+    /* Freed objects must be reusable. */
+    uint8_t *again = (uint8_t *)kzalloc(200);
+    if (!again) {
+        ok = false;
+    } else if (again[0] != 0 || again[199] != 0) {
+        ok = false;
+    }
+    kfree(again);
+
+    /* Double-free detection must not corrupt the free lists. */
+    void *d = kmalloc(48);
+    uint64_t doubles_before = 0;
+    pmm_stats(&after);
+    doubles_before = after.heap_double_frees;
+    kfree(d);
+    kfree(d);
+    pmm_stats(&after);
+    if (after.heap_double_frees != doubles_before + 1) {
+        ok = false;
+    }
+
+    /* Oversized requests fail cleanly instead of overflowing. */
+    if (kmalloc((size_t)1 << 40) != NULL) {
+        ok = false;
+    }
+    if (pmm_alloc_pages((size_t)after.free_pages + 1) != 0) {
+        ok = false;
+    }
+
+    pmm_stats(&after);
+    if (after.heap_live_allocs != before.heap_live_allocs ||
+        after.heap_live_bytes != before.heap_live_bytes) {
+        ok = false;
+    }
+
+    char detail[128];
+    ksnprintf(detail, sizeof(detail), "slab+large+aligned, free/reuse, double-free detection (%llu live bytes)",
+              (unsigned long long)after.heap_live_bytes);
+    test_report(ok, "kernel heap", detail);
 }
 
 static void test_idt(void)

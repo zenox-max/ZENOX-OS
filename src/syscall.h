@@ -33,6 +33,7 @@ extern "C" {
 #define ZX_ENOMEM   12
 #define ZX_EBUSY    16
 #define ZX_EEXIST   17
+#define ZX_EXDEV    18
 #define ZX_ENOTDIR  20
 #define ZX_EMFILE   24
 #define ZX_ENOSPC   28
@@ -64,6 +65,7 @@ enum {
     SYS_MKDIR  = 12,
     SYS_UNLINK = 13,
     SYS_RMDIR  = 14,
+    SYS_RENAME = 15,
     SYS_COUNT
 };
 

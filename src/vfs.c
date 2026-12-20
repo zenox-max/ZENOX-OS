@@ -614,6 +614,93 @@ int vfs_rmdir(const char *path)
     return VFS_OK;
 }
 
+/* Moves an existing dentry to a new parent and name. The dentry object is
+ * preserved on purpose: open descriptors keep pointing at the same file. */
+static void dentry_relink(vfs_dentry_t *d, vfs_dentry_t *new_parent, const char *new_name)
+{
+    dentry_detach(d);
+    strncpy(d->name, new_name, VFS_NAME_MAX - 1);
+    d->name[VFS_NAME_MAX - 1] = '\0';
+    dentry_link(new_parent, d);
+}
+
+int vfs_rename(const char *src_path, const char *dst_path)
+{
+    if (src_path == NULL || dst_path == NULL || src_path[0] != '/' || dst_path[0] != '/') {
+        return VFS_EINVAL;
+    }
+    vfs_dentry_t *sd = NULL;
+    int rc = vfs_resolve(src_path, &sd);
+    if (rc != VFS_OK) {
+        return rc;
+    }
+    if (sd->parent == NULL) {
+        return VFS_EBUSY; /* mount root */
+    }
+    if (find_mount_exact(src_path) || find_mount_exact(dst_path)) {
+        return VFS_EBUSY; /* mount points cannot be renamed */
+    }
+
+    const char *slash = last_slash(dst_path);
+    if (slash == NULL || slash[1] == '\0' || strlen(slash + 1) >= VFS_NAME_MAX) {
+        return VFS_EINVAL;
+    }
+    char parent[VFS_PATH_MAX];
+    const size_t plen = (size_t)(slash - dst_path);
+    if (plen == 0) {
+        strcpy(parent, "/");
+    } else {
+        if (plen >= VFS_PATH_MAX) {
+            return VFS_EINVAL;
+        }
+        memcpy(parent, dst_path, plen);
+        parent[plen] = '\0';
+    }
+
+    vfs_dentry_t *dd = NULL;
+    rc = vfs_resolve(parent, &dd);
+    if (rc != VFS_OK) {
+        return rc;
+    }
+    if ((dd->inode->mode & VFS_MODE_DIR) == 0) {
+        return VFS_ENOTDIR;
+    }
+    if (dd->inode->sb != sd->inode->sb) {
+        return VFS_EXDEV; /* cross-filesystem rename is not supported */
+    }
+
+    vfs_dentry_t *existing = NULL;
+    rc = vfs_resolve(dst_path, &existing);
+    if (rc == VFS_OK) {
+        return VFS_EEXIST; /* never overwrite or merge */
+    }
+    if (rc != VFS_ENOENT) {
+        return rc;
+    }
+
+    if (sd->inode->mode & VFS_MODE_DIR) {
+        for (vfs_dentry_t *p = dd; p; p = p->parent) {
+            if (p == sd) {
+                return VFS_EINVAL; /* into itself or a descendant */
+            }
+        }
+        if (dentry_has_open(sd)) {
+            return VFS_EBUSY; /* open directory (or child) cannot move */
+        }
+    }
+
+    if (sd->inode->sb->ops->rename == NULL) {
+        return VFS_ENOSYS;
+    }
+    rc = sd->inode->sb->ops->rename(sd->inode->sb, sd->parent->inode, sd->inode,
+                                   dd->inode, slash + 1);
+    if (rc != VFS_OK) {
+        return rc;
+    }
+    dentry_relink(sd, dd, slash + 1);
+    return VFS_OK;
+}
+
 int vfs_read(vfs_file_t *file, void *buf, size_t len, size_t *done)
 {
     if (file == NULL || !file->used || buf == NULL || done == NULL) {
@@ -723,6 +810,7 @@ const char *vfs_error_name(int err)
     case VFS_EEXIST:    return "already exists";
     case VFS_EFAULT:    return "bad address";
     case VFS_ENOSPC:    return "no space";
+    case VFS_EXDEV:     return "cross-device";
     default:            return "unknown";
     }
 }

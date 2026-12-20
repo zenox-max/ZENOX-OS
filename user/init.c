@@ -81,6 +81,11 @@ static i64 zx_unlink(const char *path)
     return zx_syscall3(13, (i64)(u64)path, 0, 0);
 }
 
+static i64 zx_rename(const char *src, const char *dst)
+{
+    return zx_syscall3(15, (i64)(u64)src, (i64)(u64)dst, 0);
+}
+
 __attribute__((noreturn)) static void zx_exit(i64 status)
 {
     zx_syscall3(1, status, 0, 0);
@@ -149,6 +154,22 @@ __attribute__((noreturn)) void _start(void)
                 zx_exit(8);
             }
             say("init: removed ZDEL.TXT\n");
+            if (zx_rename("/ZREN.TXT", "/ZREN2.TXT") != 0) {
+                say("init: rename FAILED\n");
+                zx_exit(9);
+            }
+            i64 rfd = zx_open("/ZREN2.TXT", O_RDONLY);
+            char rbuf[16];
+            i64 rn = rfd >= 0 ? zx_read(rfd, rbuf, sizeof(rbuf)) : -1;
+            if (rfd >= 0) {
+                (void)zx_close(rfd);
+            }
+            if (rn != 9 || !same(rbuf, "rename-me", 9)) {
+                say("init: renamed content FAILED\n");
+                zx_exit(10);
+            }
+            (void)zx_unlink("/ZREN2.TXT");
+            say("init: renamed ZREN.TXT\n");
             say("init: verified ZENOX-PERSIST-42\n");
             zx_exit(0);
         }
@@ -184,6 +205,11 @@ __attribute__((noreturn)) void _start(void)
     if (zfd >= 0) {
         (void)zx_write(zfd, "delete-me", 9);
         (void)zx_close(zfd);
+    }
+    i64 rfd = zx_open("/ZREN.TXT", O_RDWR | O_CREAT | O_TRUNC);
+    if (rfd >= 0) {
+        (void)zx_write(rfd, "rename-me", 9);
+        (void)zx_close(rfd);
     }
     say("init: created ZENOX-PERSIST-42\n");
     zx_exit(0);

@@ -1561,6 +1561,239 @@ static int fat_rmdir(vfs_superblock_t *sb, vfs_inode_t *inode)
     inode->size = 0;
     return fat_sync(fs);
 }
+/* ---------------------------------------------------------------- */
+/* Rename (M5 stage 4.4)                                            */
+/* ---------------------------------------------------------------- */
+/* Reads a directory's parent cluster from its ".." entry. */
+static int fat_parent_cluster(fat_fs_t *fs, uint32_t dir_cluster, uint32_t *parent)
+{
+    uint64_t sector;
+    if (cluster_to_sector(fs, dir_cluster, &sector) != VFS_OK) {
+        return VFS_EIO;
+    }
+    if (block_read(fs->dev, sector, 1, g_sector) != BLOCK_OK) {
+        return VFS_EIO;
+    }
+    for (uint32_t off = 0; off + 32 <= fs->bytes_per_sector; off += 32) {
+        const uint8_t *e = g_sector + off;
+        if (e[0] == 0x00) {
+            break;
+        }
+        if (e[0] == '.' && e[1] == '.' && e[2] == ' ') {
+            uint32_t cluster = rd16(e + 26);
+            if (fs->type == 32) {
+                cluster |= (uint32_t)rd16(e + 20) << 16;
+            }
+            *parent = cluster;
+            return VFS_OK;
+        }
+    }
+    return VFS_EIO;
+}
+
+/* True when `candidate` is `start` or one of its ancestors. A broken or
+ * cyclic parent chain is treated as unsafe (true). */
+static bool fat_dir_is_ancestor_or_self(fat_fs_t *fs, uint32_t candidate, uint32_t start)
+{
+    uint32_t cur = start;
+    for (uint32_t steps = 0; steps <= fs->cluster_count; steps++) {
+        if (cur == candidate) {
+            return true;
+        }
+        if (cur == 0) {
+            return false; /* FAT12/16 fixed root */
+        }
+        if (fs->type == 32 && cur == fs->root_cluster) {
+            return false; /* FAT32 root */
+        }
+        uint32_t parent = 0;
+        if (fat_parent_cluster(fs, cur, &parent) != VFS_OK) {
+            return true;
+        }
+        cur = parent;
+    }
+    return true; /* cycle or too deep */
+}
+
+static int fat_set_dotdot(fat_fs_t *fs, uint32_t dir_cluster, uint32_t new_parent)
+{
+    uint64_t sector;
+    if (cluster_to_sector(fs, dir_cluster, &sector) != VFS_OK) {
+        return VFS_EIO;
+    }
+    if (block_read(fs->dev, sector, 1, g_sector) != BLOCK_OK) {
+        return VFS_EIO;
+    }
+    uint8_t *e = NULL;
+    for (uint32_t off = 0; off + 32 <= fs->bytes_per_sector; off += 32) {
+        if (g_sector[off] == '.' && g_sector[off + 1] == '.' && g_sector[off + 2] == ' ') {
+            e = g_sector + off;
+            break;
+        }
+    }
+    if (e == NULL) {
+        return VFS_EIO;
+    }
+    uint16_t lo = (uint16_t)(new_parent & 0xFFFFu);
+    memcpy(e + 26, &lo, 2);
+    if (fs->type == 32) {
+        uint16_t hi = (uint16_t)(new_parent >> 16);
+        memcpy(e + 20, &hi, 2);
+    }
+    return block_write(fs->dev, sector, 1, g_sector) == BLOCK_OK ? VFS_OK : VFS_EIO;
+}
+
+typedef struct {
+    const char *display_name; /* "BASE.EXT" */
+    uint64_t skip_sector;
+    uint32_t skip_offset;
+    bool found;
+} dup_ctx_t;
+
+static int dup_cb(void *ctx, const fat_dirent_t *ent)
+{
+    dup_ctx_t *d = (dup_ctx_t *)ctx;
+    if (ent->sector == d->skip_sector && ent->offset == d->skip_offset) {
+        return 0; /* the source itself */
+    }
+    if (strcasecmp(ent->name, d->display_name) == 0) {
+        d->found = true;
+        return 1;
+    }
+    return 0;
+}
+
+static int fat_rename(vfs_superblock_t *sb, vfs_inode_t *src_dir, vfs_inode_t *src,
+                      vfs_inode_t *dst_dir, const char *dst_name)
+{
+    fat_fs_t *fs = (fat_fs_t *)sb->fs_data;
+    fat_node_t *sn = (fat_node_t *)src->fs_data;
+    fat_node_t *dn = (fat_node_t *)dst_dir->fs_data;
+    if (sn == NULL || dn == NULL) {
+        return VFS_EINVAL;
+    }
+    if ((dst_dir->mode & VFS_MODE_DIR) == 0) {
+        return VFS_ENOTDIR;
+    }
+    if (sn->dirent_sector == 0 && sn->dirent_offset == 0) {
+        return VFS_EBUSY; /* root */
+    }
+    if (sn->has_lfn) {
+        return VFS_ENOSYS; /* 8.3 only */
+    }
+
+    char base[9];
+    char ext[4];
+    int rc = fat_parse_name(dst_name, base, ext);
+    if (rc != VFS_OK) {
+        return rc;
+    }
+
+    if (src->mode & VFS_MODE_DIR) {
+        if (fat_dir_is_ancestor_or_self(fs, sn->first_cluster, dn->first_cluster)) {
+            return VFS_EINVAL; /* into itself or a descendant */
+        }
+    }
+
+    char disp[14];
+    uint32_t di = 0;
+    for (uint32_t i = 0; base[i] && i < 8; i++) {
+        disp[di++] = base[i];
+    }
+    if (ext[0]) {
+        disp[di++] = '.';
+        for (uint32_t i = 0; ext[i] && i < 3; i++) {
+            disp[di++] = ext[i];
+        }
+    }
+    disp[di] = 0;
+
+    dup_ctx_t dup;
+    dup.display_name = disp;
+    dup.skip_sector = sn->dirent_sector;
+    dup.skip_offset = sn->dirent_offset;
+    dup.found = false;
+    rc = fat_iterate(fs, dn->first_cluster, dup_cb, &dup);
+    if (rc != VFS_OK) {
+        return rc;
+    }
+    if (dup.found) {
+        return VFS_EEXIST;
+    }
+
+    /* Preserve the whole source entry (attributes, timestamps, cluster, size),
+     * only the name changes. */
+    if (block_read(fs->dev, sn->dirent_sector, 1, g_sector) != BLOCK_OK) {
+        return VFS_EIO;
+    }
+    uint8_t entry[32];
+    memcpy(entry, g_sector + sn->dirent_offset, 32);
+    uint8_t name11[11];
+    memset(name11, ' ', 11);
+    for (uint32_t i = 0; base[i] && i < 8; i++) {
+        name11[i] = (uint8_t)base[i];
+    }
+    for (uint32_t i = 0; ext[i] && i < 3; i++) {
+        name11[8 + i] = (uint8_t)ext[i];
+    }
+
+    if (src_dir == dst_dir) {
+        /* Same directory: rename in place, no duplicate entry. */
+        memcpy(entry, name11, 11);
+        memcpy(g_sector + sn->dirent_offset, entry, 32);
+        if (block_write(fs->dev, sn->dirent_sector, 1, g_sector) != BLOCK_OK) {
+            return VFS_EIO;
+        }
+        return fat_sync(fs);
+    }
+
+    /* 1-3. establish and flush the destination entry. */
+    uint64_t dsec = 0;
+    uint32_t doff = 0;
+    rc = fat_dir_slot(fs, dn, &dsec, &doff);
+    if (rc != VFS_OK) {
+        return rc;
+    }
+    if (block_read(fs->dev, dsec, 1, g_sector) != BLOCK_OK) {
+        return VFS_EIO;
+    }
+    uint8_t newentry[32];
+    memcpy(newentry, entry, 32);
+    memcpy(newentry, name11, 11);
+    memcpy(g_sector + doff, newentry, 32);
+    if (block_write(fs->dev, dsec, 1, g_sector) != BLOCK_OK) {
+        return VFS_EIO;
+    }
+    if (fat_sync(fs) != VFS_OK) {
+        return VFS_EIO;
+    }
+
+    /* 4-5. a moved directory must point ".." at its new parent. */
+    if (src->mode & VFS_MODE_DIR) {
+        if (fat_set_dotdot(fs, sn->first_cluster, dn->first_cluster) != VFS_OK) {
+            return VFS_EIO;
+        }
+        if (fat_sync(fs) != VFS_OK) {
+            return VFS_EIO;
+        }
+    }
+
+    /* 6-7. remove the source entry and flush. */
+    if (block_read(fs->dev, sn->dirent_sector, 1, g_sector) != BLOCK_OK) {
+        return VFS_EIO;
+    }
+    g_sector[sn->dirent_offset] = 0xE5;
+    if (block_write(fs->dev, sn->dirent_sector, 1, g_sector) != BLOCK_OK) {
+        return VFS_EIO;
+    }
+    if (fat_sync(fs) != VFS_OK) {
+        return VFS_EIO;
+    }
+
+    sn->dirent_sector = dsec;
+    sn->dirent_offset = doff;
+    return VFS_OK;
+}
 static const vfs_ops_t g_fat_ops = {
     .name = "fat",
     .mount = fat_mount,
@@ -1574,6 +1807,7 @@ static const vfs_ops_t g_fat_ops = {
     .truncate = fat_truncate,
     .unlink = fat_unlink,
     .rmdir = fat_rmdir,
+    .rename = fat_rename,
     .put_inode = fat_put_inode,
 };
 

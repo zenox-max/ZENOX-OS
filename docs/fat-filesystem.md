@@ -174,6 +174,25 @@ is never released while an entry can still reference it.
   chain allocated (a leak). This partial-failure behavior is documented; there
   is no transactional deletion.
 
+### Rename (M5 stage 4.4)
+
+`rename` moves or renames a file or directory by editing directory metadata
+only - the cluster chain, size, attributes and timestamps are carried over
+from the source entry; no data is copied.
+
+- **Same directory**: the 11-byte name in the existing entry is rewritten in
+  place (no duplicate entry) and flushed.
+- **Different directory**: a destination entry is written and flushed, a moved
+  directory's `..` entry is updated to the new parent (cluster 0 for the
+  FAT12/16 fixed root, the root cluster for FAT32) and flushed, then the source
+  entry is marked deleted and flushed.
+- **Ancestry**: before moving a directory the driver walks the destination
+  parent's `..` chain (bounded by the cluster count) and refuses a move into
+  itself or a descendant; a broken or cyclic chain is treated as unsafe.
+- **No overwrite**: an existing destination name returns `EEXIST`; directories
+  are never merged.
+- Long-name entries are not renamed (`ENOSYS`), consistent with deletion.
+
 ### Crash consistency
 
 There is no journal, and a flush is a barrier, not a transaction. An

@@ -80,6 +80,13 @@ call each other; everything goes through the VFS.
 - `vfs_mkdir(path, mode)`: creates a directory through the parent's `mkdir`
   operation. Existing paths return `VFS_EEXIST`, file parents `VFS_ENOTDIR`,
   relative paths `VFS_EINVAL` and missing parents `VFS_ENOENT`.
+- `vfs_rename(src, dst)`: renames or moves a file or directory within one
+  filesystem. A missing source or destination parent returns `VFS_ENOENT`, an
+  existing destination `VFS_EEXIST`, a different mount `VFS_EXDEV`, a directory
+  moved into itself or a descendant `VFS_EINVAL`, and roots or mount points
+  `VFS_EBUSY`. The dentry object is relocated rather than recreated, so open
+  descriptors keep referring to the same file. Moving a directory that (or
+  whose subtree) has open files is refused with `VFS_EBUSY`.
 - `vfs_unlink(path)` / `vfs_rmdir(path)`: remove a file or an empty directory.
   The root mount returns `VFS_EBUSY`, a file/directory mismatch `VFS_EINVAL`,
   a mount point `VFS_EBUSY`, and a non-empty directory `VFS_ENOTEMPTY`.

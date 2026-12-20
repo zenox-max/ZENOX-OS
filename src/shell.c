@@ -62,6 +62,7 @@ static int cmd_procs(int argc, char **argv);
 static int cmd_block(int argc, char **argv);
 static int cmd_pci(int argc, char **argv);
 static int cmd_init(int argc, char **argv);
+static int cmd_rename(int argc, char **argv);
 static int cmd_poweroff(int argc, char **argv);
 static int cmd_reboot(int argc, char **argv);
 static int cmd_selftest(int argc, char **argv);
@@ -85,6 +86,7 @@ static const cmd_t g_cmds[] = {
     { "block",    NULL,   "Block devices, virtio-blk state and I/O stats",  cmd_block    },
     { "pci",      NULL,   "PCI devices, BARs and sizes",                     cmd_pci      },
     { "init",     NULL,   "Mount the root filesystem and launch init",       cmd_init     },
+    { "rename",   NULL,   "Rename or move a file or directory",              cmd_rename   },
     { "poweroff", "off",  "Power off the machine via ACPI",               cmd_poweroff },
     { "reboot",   NULL,   "Reset the machine",                            cmd_reboot   },
     { "selftest", NULL,   "Run the kernel self-test suite",               cmd_selftest },
@@ -580,6 +582,23 @@ static int cmd_block(int argc, char **argv)
             (unsigned long long)block_errors(), (unsigned long long)block_rejected());
     kprintf("  durability : %llu completed flush request(s)\n",
             (unsigned long long)block_flushes());
+    return 0;
+}
+
+static int cmd_rename(int argc, char **argv)
+{
+    if (argc != 3) {
+        kprintf("usage: rename <source> <destination>\n");
+        return 1;
+    }
+    int rc = vfs_rename(argv[1], argv[2]);
+    if (rc != VFS_OK) {
+        con_set_color(ZX_COLOR_RED);
+        kprintf("rename: %s (%s -> %s)\n", vfs_error_name(rc), argv[1], argv[2]);
+        con_reset_color();
+        return 1;
+    }
+    kprintf("renamed %s -> %s\n", argv[1], argv[2]);
     return 0;
 }
 
@@ -3607,6 +3626,178 @@ static void test_unlink(void)
     }
     test_report(fails == 0, "unlink + rmdir", detail);
 }
+static bool fat_dir_dotdot(block_device_t *dev, uint32_t cluster, uint32_t *parent_out)
+{
+    uint8_t bpb[512];
+    if (block_read(dev, 0, 1, bpb) != BLOCK_OK) return false;
+    uint32_t bps = bpb[11] | (bpb[12] << 8);
+    uint32_t spc = bpb[13];
+    uint32_t res = bpb[14] | (bpb[15] << 8);
+    uint32_t nf = bpb[16];
+    uint32_t root = bpb[17] | (bpb[18] << 8);
+    uint32_t fatsz = bpb[22] | (bpb[23] << 8);
+    if (fatsz == 0) fatsz = bpb[36] | (bpb[37] << 8) | (bpb[38] << 16) | (bpb[39] << 24);
+    if (bps != 512 || spc == 0) return false;
+    uint32_t rootsec = (root * 32 + bps - 1) / bps;
+    uint64_t data = (uint64_t)res + (uint64_t)nf * fatsz + rootsec;
+    uint64_t sector = data + (uint64_t)(cluster - 2) * spc;
+    uint8_t buf[512];
+    if (block_read(dev, sector, 1, buf) != BLOCK_OK) return false;
+    for (uint32_t off = 0; off + 32 <= 512; off += 32) {
+        if (buf[off] == 0) break;
+        if (buf[off] == '.' && buf[off + 1] == '.' && buf[off + 2] == ' ') {
+            uint32_t lo = buf[off + 26] | (buf[off + 27] << 8);
+            uint32_t hi = (bpb[22] == 0 && bpb[23] == 0) ? (buf[off + 20] | (buf[off + 21] << 8)) : 0;
+            *parent_out = lo | (hi << 16);
+            return true;
+        }
+    }
+    return false;
+}
+
+static void test_rename(void)
+{
+    static uint8_t data[3000];
+    unsigned fails = 0;
+    partition_table_t gpt;
+    vfs_stat_t st;
+    vfs_file_t *f = NULL;
+
+    for (uint32_t i = 0; i < sizeof(data); i++) data[i] = (uint8_t)(i * 5u + 9u);
+    if (partition_scan(block_get(1), &gpt) != PART_OK || gpt.count < 3) {
+        test_report(false, "rename (file + directory)", "GPT fixture unusable");
+        return;
+    }
+    if (vfs_mount_count() == 0 && vfs_mount(&gpt.parts[1].dev, "/", "fat") != VFS_OK) {
+        test_report(false, "rename (file + directory)", "cannot mount FAT16 root");
+        return;
+    }
+
+    /* File rename in the same directory, contents preserved. */
+    if (vfs_open_flags("/REN1.TXT", VFS_O_RDWR | VFS_O_CREAT | VFS_O_TRUNC, &f) == VFS_OK) {
+        size_t w = 0;
+        vfs_write(f, "rename-content", 14, &w);
+        vfs_close(f);
+    } else fails |= 1u << 0;
+    if (vfs_rename("/REN1.TXT", "/REN2.TXT") != VFS_OK) fails |= 1u << 0;
+    if (vfs_stat("/REN1.TXT", &st) != VFS_ENOENT) fails |= 1u << 0;
+    if (vfs_open("/REN2.TXT", &f) == VFS_OK) {
+        size_t got = 0;
+        char buf[32] = { 0 };
+        if (vfs_read(f, buf, sizeof(buf), &got) != VFS_OK || got != 14 ||
+            memcmp(buf, "rename-content", 14) != 0) fails |= 1u << 0;
+        vfs_close(f);
+    } else fails |= 1u << 0;
+
+    /* Directory rename in the same directory. */
+    if (vfs_mkdir("/RDIR1", VFS_MODE_DIR) != VFS_OK) fails |= 1u << 1;
+    if (vfs_open_flags("/RDIR1/A.TXT", VFS_O_RDWR | VFS_O_CREAT | VFS_O_TRUNC, &f) == VFS_OK) {
+        vfs_close(f);
+    } else fails |= 1u << 1;
+    if (vfs_rename("/RDIR1", "/RDIR2") != VFS_OK) fails |= 1u << 1;
+    if (vfs_stat("/RDIR1", &st) != VFS_ENOENT) fails |= 1u << 1;
+    if (vfs_stat("/RDIR2/A.TXT", &st) != VFS_OK) fails |= 1u << 1;
+
+    /* Move a file into another directory. */
+    if (vfs_mkdir("/MDIR", VFS_MODE_DIR) != VFS_OK) fails |= 1u << 2;
+    if (vfs_rename("/REN2.TXT", "/MDIR/REN3.TXT") != VFS_OK) fails |= 1u << 2;
+    if (vfs_stat("/REN2.TXT", &st) != VFS_ENOENT) fails |= 1u << 2;
+    if (vfs_stat("/MDIR/REN3.TXT", &st) != VFS_OK || st.size != 14) fails |= 1u << 2;
+
+    /* Move a directory with contents and verify the ".." entry structurally. */
+    if (vfs_mkdir("/MDIR2", VFS_MODE_DIR) != VFS_OK) fails |= 1u << 3;
+    if (vfs_rename("/RDIR2", "/MDIR2/RDIR3") != VFS_OK) fails |= 1u << 3;
+    if (vfs_stat("/MDIR2/RDIR3/A.TXT", &st) != VFS_OK) fails |= 1u << 3;
+    vfs_stat_t st_dir, st_parent;
+    if (vfs_stat("/MDIR2/RDIR3", &st_dir) != VFS_OK || vfs_stat("/MDIR2", &st_parent) != VFS_OK) {
+        fails |= 1u << 3;
+    } else {
+        uint32_t parent = 0;
+        if (!fat_dir_dotdot(&gpt.parts[1].dev, (uint32_t)st_dir.ino, &parent) ||
+            parent != (uint32_t)st_parent.ino) fails |= 1u << 3;
+    }
+
+    /* An open file survives rename: the descriptor keeps working. */
+    if (vfs_open("/MDIR/REN3.TXT", &f) == VFS_OK) {
+        if (vfs_rename("/MDIR/REN3.TXT", "/MDIR/REN4.TXT") != VFS_OK) fails |= 1u << 4;
+        size_t got = 0;
+        char buf[32] = { 0 };
+        if (vfs_read(f, buf, sizeof(buf), &got) != VFS_OK || got != 14 ||
+            memcmp(buf, "rename-content", 14) != 0) fails |= 1u << 4;
+        vfs_close(f);
+    } else fails |= 1u << 4;
+
+    /* Error handling. */
+    if (vfs_rename("/MISSING.TXT", "/X.TXT") != VFS_ENOENT) fails |= 1u << 5;
+    if (vfs_rename("/MDIR/REN4.TXT", "/NO/SUCH/DIR/X.TXT") != VFS_ENOENT) fails |= 1u << 5;
+    if (vfs_rename("/MDIR/REN4.TXT", "/HELLO.TXT") != VFS_EEXIST) fails |= 1u << 5;
+    if (vfs_rename("relative", "/X.TXT") != VFS_EINVAL) fails |= 1u << 5;
+    if (vfs_rename("/", "/ROOT2") != VFS_EBUSY) fails |= 1u << 5;
+
+    /* Ancestry: into itself and into a descendant. */
+    if (vfs_mkdir("/MDIR2/RDIR3/SUB", VFS_MODE_DIR) != VFS_OK) fails |= 1u << 6;
+    if (vfs_rename("/MDIR2", "/MDIR2/INSIDE") != VFS_EINVAL) fails |= 1u << 6;
+    if (vfs_rename("/MDIR2", "/MDIR2/RDIR3/SUB/INNER") != VFS_EINVAL) fails |= 1u << 6;
+
+    /* Multi-cluster file rename keeps its chain and contents. */
+    if (vfs_open_flags("/RENBIG.BIN", VFS_O_RDWR | VFS_O_CREAT | VFS_O_TRUNC, &f) == VFS_OK) {
+        size_t w = 0;
+        if (vfs_write(f, data, sizeof(data), &w) != VFS_OK || w != sizeof(data)) fails |= 1u << 7;
+        vfs_close(f);
+    } else fails |= 1u << 7;
+    if (vfs_rename("/RENBIG.BIN", "/MDIR/RENBIG2.BIN") != VFS_OK) fails |= 1u << 7;
+    if (vfs_open("/MDIR/RENBIG2.BIN", &f) == VFS_OK) {
+        static uint8_t rb[3000];
+        size_t got = 0;
+        if (vfs_read(f, rb, sizeof(rb), &got) != VFS_OK || got != sizeof(data) ||
+            memcmp(rb, data, sizeof(data)) != 0) fails |= 1u << 7;
+        vfs_close(f);
+    } else fails |= 1u << 7;
+
+    /* Mount point is protected. */
+    if (vfs_mount(&gpt.parts[2].dev, "/mnt", "fat") == VFS_OK) {
+        if (vfs_rename("/mnt", "/mnt2") != VFS_EBUSY) fails |= 1u << 8;
+        (void)vfs_unmount("/mnt");
+    } else fails |= 1u << 8;
+
+    /* FAT12 and FAT32 basic rename. */
+    if (vfs_mount(&gpt.parts[0].dev, "/f12", "fat") == VFS_OK) {
+        vfs_file_t *ff = NULL;
+        if (vfs_open_flags("/f12/RN12.TXT", VFS_O_RDWR | VFS_O_CREAT | VFS_O_TRUNC, &ff) == VFS_OK) {
+            vfs_close(ff);
+        } else fails |= 1u << 9;
+        if (vfs_rename("/f12/RN12.TXT", "/f12/RN12B.TXT") != VFS_OK) fails |= 1u << 9;
+        (void)vfs_unmount("/f12");
+    } else fails |= 1u << 9;
+    if (vfs_mount(&gpt.parts[2].dev, "/mnt", "fat") == VFS_OK) {
+        vfs_file_t *ff = NULL;
+        if (vfs_open_flags("/mnt/RN32.TXT", VFS_O_RDWR | VFS_O_CREAT | VFS_O_TRUNC, &ff) == VFS_OK) {
+            vfs_close(ff);
+        } else fails |= 1u << 9;
+        if (vfs_rename("/mnt/RN32.TXT", "/mnt/RN32B.TXT") != VFS_OK) fails |= 1u << 9;
+        (void)vfs_unmount("/mnt");
+    } else fails |= 1u << 9;
+
+    /* Injected flush failure is reported, never hidden. */
+    if (vfs_open_flags("/FLR.TXT", VFS_O_RDWR | VFS_O_CREAT | VFS_O_TRUNC, &f) == VFS_OK) {
+        vfs_close(f);
+        virtio_blk_test_flush_error(1, true);
+        const int rc = vfs_rename("/FLR.TXT", "/FLR2.TXT");
+        virtio_blk_test_flush_error(1, false);
+        if (rc != VFS_EIO) fails |= 1u << 10;
+        if (vfs_stat("/FLR.TXT", &st) == VFS_OK) (void)vfs_unlink("/FLR.TXT");
+        if (vfs_stat("/FLR2.TXT", &st) == VFS_OK) (void)vfs_unlink("/FLR2.TXT");
+    } else fails |= 1u << 10;
+
+    char detail[210];
+    if (fails == 0) {
+        ksnprintf(detail, sizeof(detail),
+                  "same-dir file/dir rename, cross-dir file/dir moves, dotdot verified, open file survived, errors rejected, FAT12/16/32, flush failure reported");
+    } else {
+        ksnprintf(detail, sizeof(detail), "failure bitmask 0x%x", fails);
+    }
+    test_report(fails == 0, "rename (file + directory)", detail);
+}
 static int cmd_selftest(int argc, char **argv)
 {
     (void)argc;
@@ -3656,6 +3847,7 @@ static int cmd_selftest(int argc, char **argv)
     test_flush();
     test_mkdir();
     test_unlink();
+    test_rename();
 
     int cpp_failures = cpp_selftest();
     char cpp_detail[64];

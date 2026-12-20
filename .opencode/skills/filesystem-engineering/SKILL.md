@@ -40,7 +40,10 @@ byte read from removable media is untrusted.
 - Deletion (M5 stage 4.3): `unlink`/`rmdir` mark the entry deleted, flush,
   release the validated chain, then flush. Open files, mount points and roots
   are refused; LFN entries are not deleted yet (creation is 8.3-only).
-- Verified 22/22 boot checks and 38/38 self-tests across six configurations.
+- Rename (M5 stage 4.4): metadata-only move/rename, same-directory in-place,
+  destination-first flush ordering, `..` update for moved directories, bounded
+  ancestry validation, no overwrite (`EEXIST`), open files stay valid.
+- Verified 23/23 boot checks and 39/39 self-tests across six configurations.
 
 ## Engineering responsibilities
 

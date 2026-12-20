@@ -55,6 +55,9 @@ const irq_entry_t *irq_entry(uint8_t vector);
 void  irq_stats(irq_stats_t *out);
 void  irq_note_idle(void);
 void  irq_dispatch_vector(uint8_t vector);
+/* Post-EOI hook: runs after the controller has been acknowledged, which is
+ * where a scheduler may switch contexts. */
+void  irq_set_post_eoi_hook(void (*fn)(void));
 
 #ifdef __cplusplus
 }

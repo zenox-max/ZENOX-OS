@@ -8,6 +8,12 @@ static irq_entry_t g_entries[256];
 static irq_stats_t g_stats;
 static volatile uint64_t g_idle_tsc;
 static volatile int g_idle_waiting;
+static void (*g_post_eoi_hook)(void);
+
+void irq_set_post_eoi_hook(void (*fn)(void))
+{
+    g_post_eoi_hook = fn;
+}
 
 void irq_init(void)
 {
@@ -252,5 +258,9 @@ void irq_dispatch_vector(uint8_t vector)
     g_stats.handler_sum_cycles += spent;
     if (spent > g_stats.handler_max_cycles) {
         g_stats.handler_max_cycles = spent;
+    }
+
+    if (g_post_eoi_hook) {
+        g_post_eoi_hook();
     }
 }

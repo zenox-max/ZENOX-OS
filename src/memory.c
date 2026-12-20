@@ -220,7 +220,7 @@ void pmm_init(const zx_memmap_t *mm)
     g_hint = 1;
 }
 
-uint64_t pmm_alloc_pages(size_t count)
+static uint64_t pmm_alloc_pages_locked(size_t count)
 {
     if (count == 0 || !g_bitmap) {
         return 0;
@@ -271,7 +271,15 @@ uint64_t pmm_alloc_pages(size_t count)
     return 0;
 }
 
-void pmm_free_pages(uint64_t addr, size_t count)
+uint64_t pmm_alloc_pages(size_t count)
+{
+    const uint64_t flags = irq_save();
+    uint64_t result = pmm_alloc_pages_locked(count);
+    irq_restore(flags);
+    return result;
+}
+
+static void pmm_free_pages_locked(uint64_t addr, size_t count)
 {
     if (!g_bitmap || (addr & (PAGE_SIZE - 1u)) != 0 || count == 0) {
         return;
@@ -293,6 +301,13 @@ void pmm_free_pages(uint64_t addr, size_t count)
     if (g_hint == PMM_HINT_NONE || first < g_hint) {
         g_hint = first;
     }
+}
+
+void pmm_free_pages(uint64_t addr, size_t count)
+{
+    const uint64_t flags = irq_save();
+    pmm_free_pages_locked(addr, count);
+    irq_restore(flags);
 }
 
 /* ================================================================== */
@@ -378,7 +393,7 @@ static void heap_account_alloc(size_t size)
     g_heap_total_allocs++;
 }
 
-void *kmalloc(size_t size)
+static void *kmalloc_locked(size_t size)
 {
     if (size == 0 || size > (1u << 30)) {
         return NULL;
@@ -435,6 +450,14 @@ void *kmalloc(size_t size)
     return (void *)(h + 1);
 }
 
+void *kmalloc(size_t size)
+{
+    const uint64_t flags = irq_save();
+    void *result = kmalloc_locked(size);
+    irq_restore(flags);
+    return result;
+}
+
 void *kzalloc(size_t size)
 {
     void *p = kmalloc(size);
@@ -444,7 +467,7 @@ void *kzalloc(size_t size)
     return p;
 }
 
-void *kmalloc_aligned(size_t size, size_t align)
+static void *kmalloc_aligned_locked(size_t size, size_t align)
 {
     if (size == 0 || align == 0 || (align & (align - 1u)) != 0) {
         return NULL;
@@ -478,7 +501,15 @@ void *kmalloc_aligned(size_t size, size_t align)
     return (void *)(uintptr_t)payload;
 }
 
-void kfree(void *ptr)
+void *kmalloc_aligned(size_t size, size_t align)
+{
+    const uint64_t flags = irq_save();
+    void *result = kmalloc_aligned_locked(size, align);
+    irq_restore(flags);
+    return result;
+}
+
+static void kfree_locked(void *ptr)
 {
     if (!ptr) {
         return;
@@ -534,6 +565,13 @@ void kfree(void *ptr)
         g_heap_invalid_frees++;
         break;
     }
+}
+
+void kfree(void *ptr)
+{
+    const uint64_t flags = irq_save();
+    kfree_locked(ptr);
+    irq_restore(flags);
 }
 
 /* ================================================================== */

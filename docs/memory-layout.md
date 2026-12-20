@@ -108,6 +108,9 @@ Implementation notes:
   entering C.
 - The guard page is unmapped once paging is active; a stack overflow becomes a
   page fault at the guard address, reported with an explicit hint.
+- Each kernel thread gets its own 32 KiB stack plus a 4 KiB guard page from the
+  PMM (`docs/scheduler.md`); guard pages are registered so the panic path can
+  name the overflowing thread.
 
 ## Measured memory
 

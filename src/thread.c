@@ -1,8 +1,10 @@
 #include "thread.h"
 #include "io.h"
+#include "irq.h"
 #include "memory.h"
 #include "paging.h"
 #include "fault.h"
+#include "timer.h"
 #include "string.h"
 
 /*
@@ -26,6 +28,14 @@ static thread_t *g_ready_head;
 static thread_t *g_ready_tail;
 static uint32_t g_next_id = 1;
 static uint64_t g_switch_count;
+static thread_t *g_sleep_list;
+static uint32_t g_slice;
+static bool g_sched_started;
+static bool g_need_resched;
+
+static void sched_post_irq(void);
+
+#define SCHED_SLICE_TICKS 5
 
 static void ready_push(thread_t *t)
 {
@@ -128,11 +138,14 @@ static thread_t *thread_alloc(const char *name, void (*entry)(void *), void *arg
     t->arg = arg;
     fault_register_guard(base, PAGE_SIZE, t->name);
 
-    /* Initial context: [bootstrap][rbp][rbx][r12=entry][r13=arg][r14][r15] */
+    /* Initial context, matching the push order in thread.asm:
+     * [bootstrap][rbp][rbx][rdi][rsi][r12=entry][r13=arg][r14][r15] */
     uint64_t *sp = (uint64_t *)(uintptr_t)top;
     *--sp = (uint64_t)(uintptr_t)thread_bootstrap;
     *--sp = 0; /* rbp */
     *--sp = 0; /* rbx */
+    *--sp = 0; /* rdi */
+    *--sp = 0; /* rsi */
     *--sp = (uint64_t)(uintptr_t)entry; /* r12 */
     *--sp = (uint64_t)(uintptr_t)arg;   /* r13 */
     *--sp = 0; /* r14 */
@@ -238,5 +251,187 @@ void thread_reap(void)
         }
         memset(t, 0, sizeof(*t));
     }
+    irq_restore(flags);
+}
+
+/* ================================================================== */
+/* Stage 2: preemption, sleep, wait queues, mutexes                    */
+/* ================================================================== */
+static void sleep_push(thread_t *t)
+{
+    t->prev = NULL;
+    t->next = g_sleep_list;
+    if (g_sleep_list) {
+        g_sleep_list->prev = t;
+    }
+    g_sleep_list = t;
+}
+
+static void sleep_remove(thread_t *t)
+{
+    if (t->prev) {
+        t->prev->next = t->next;
+    } else {
+        g_sleep_list = t->next;
+    }
+    if (t->next) {
+        t->next->prev = t->prev;
+    }
+    t->next = t->prev = NULL;
+}
+
+static void wake_sleepers(void)
+{
+    const uint64_t now = timer_ticks();
+    thread_t *t = g_sleep_list;
+    while (t) {
+        thread_t *next = t->next;
+        if (t->wake_tick <= now) {
+            sleep_remove(t);
+            t->state = THREAD_READY;
+            ready_push(t);
+        }
+        t = next;
+    }
+}
+void sched_start(void)
+{
+    const uint64_t flags = irq_save();
+    g_sched_started = true;
+    g_slice = SCHED_SLICE_TICKS;
+    irq_set_post_eoi_hook(sched_post_irq);
+    irq_restore(flags);
+}
+
+bool sched_started(void)
+{
+    return g_sched_started;
+}
+
+/* Called from the timer interrupt (interrupts are disabled). Only marks a
+ * reschedule: switching happens after the EOI, in sched_post_irq(). */
+void sched_tick(void)
+{
+    if (!g_sched_started) {
+        return;
+    }
+    wake_sleepers();
+    if (g_current == g_idle && g_ready_head != NULL) {
+        g_need_resched = true; /* a woken thread should not wait for a slice */
+    }
+    if (g_slice > 0) {
+        g_slice--;
+    }
+    if (g_slice == 0) {
+        g_slice = SCHED_SLICE_TICKS;
+        if (g_ready_head != NULL) {
+            g_need_resched = true;
+        }
+    }
+}
+
+/* Runs after the interrupt controller has been acknowledged. */
+static void sched_post_irq(void)
+{
+    if (g_need_resched) {
+        g_need_resched = false;
+        schedule();
+    }
+}
+
+void thread_sleep(uint64_t ticks)
+{
+    const uint64_t flags = irq_save();
+    thread_t *self = g_current;
+    self->wake_tick = timer_ticks() + ticks;
+    self->state = THREAD_SLEEPING;
+    sleep_push(self);
+    schedule();
+    irq_restore(flags);
+}
+
+void wait_queue_init(wait_queue_t *wq)
+{
+    wq->head = NULL;
+    wq->tail = NULL;
+}
+
+void wait_queue_wait(wait_queue_t *wq)
+{
+    /* Caller holds an interrupt-disabled critical section. */
+    thread_t *self = g_current;
+    self->state = THREAD_BLOCKED;
+    self->next = NULL;
+    self->prev = wq->tail;
+    if (wq->tail) {
+        wq->tail->next = self;
+    } else {
+        wq->head = self;
+    }
+    wq->tail = self;
+    schedule();
+}
+
+static thread_t *wait_queue_pop(wait_queue_t *wq)
+{
+    thread_t *t = wq->head;
+    if (!t) {
+        return NULL;
+    }
+    wq->head = t->next;
+    if (wq->head) {
+        wq->head->prev = NULL;
+    } else {
+        wq->tail = NULL;
+    }
+    t->next = t->prev = NULL;
+    return t;
+}
+
+void wait_queue_wake_one(wait_queue_t *wq)
+{
+    const uint64_t flags = irq_save();
+    thread_t *t = wait_queue_pop(wq);
+    if (t) {
+        t->state = THREAD_READY;
+        ready_push(t);
+    }
+    irq_restore(flags);
+}
+
+void wait_queue_wake_all(wait_queue_t *wq)
+{
+    const uint64_t flags = irq_save();
+    thread_t *t;
+    while ((t = wait_queue_pop(wq)) != NULL) {
+        t->state = THREAD_READY;
+        ready_push(t);
+    }
+    irq_restore(flags);
+}
+
+void mutex_init(mutex_t *m)
+{
+    m->owner = NULL;
+    wait_queue_init(&m->waiters);
+}
+
+void mutex_lock(mutex_t *m)
+{
+    const uint64_t flags = irq_save();
+    while (m->owner != NULL) {
+        /* Atomic with respect to unlock(): we hold IF=0 while checking the
+         * owner and enqueueing ourselves, so a wakeup cannot be lost. */
+        wait_queue_wait(&m->waiters);
+    }
+    m->owner = g_current;
+    irq_restore(flags);
+}
+
+void mutex_unlock(mutex_t *m)
+{
+    const uint64_t flags = irq_save();
+    m->owner = NULL;
+    wait_queue_wake_one(&m->waiters);
     irq_restore(flags);
 }

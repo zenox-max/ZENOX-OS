@@ -19,7 +19,8 @@ memory budget. The system must stay comfortable at 2 GB and scale up.
   page tables reserved, static 4 GiB fallback. API in `src/memory.h`.
 - Heap: slab caches 16..1024 bytes plus page runs, 16-byte header with magic,
   `kfree` with double/invalid-free detection, `kmalloc_aligned`, C++
-  `new`/`delete`. Empty slabs are not reclaimed yet; the heap is not IRQ-safe.
+  `new`/`delete`. Empty slabs are not reclaimed yet; the heap is interrupt-safe
+  (M4) through interrupt-disabled critical sections.
 - Paging: 4-level, 4 KiB/2 MiB pages, map/unmap/protect/query/translate,
   page-table reclaim, `invlpg`. Kernel identity map, W^X image, NX, CR0.WP,
   guard page below the 64 KiB kernel stack. See `docs/memory-layout.md`.

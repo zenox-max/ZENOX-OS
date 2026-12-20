@@ -22,6 +22,8 @@ the shell.
   fallback; TSC/APIC calibration against a polled PIT window.
 - SMP: MADT processor discovery, per-CPU data, prepared AP stacks, APs parked.
 - Docs: `docs/acpi.md`, `docs/interrupts.md`, `docs/smp.md`.
+- Context switches run in a post-EOI hook: the interrupt is acknowledged
+  before the scheduler may switch away.
 
 ## Engineering responsibilities
 

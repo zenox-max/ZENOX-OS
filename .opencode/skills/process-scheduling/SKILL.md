@@ -5,10 +5,22 @@ description: Process, thread and scheduler engineering for ZenoxOS. Covers task 
 
 # ZenoxOS Process and Scheduling
 
-The current kernel is single-threaded: the shell runs in ring 0 and interrupts
-provide concurrency only through short handlers. This skill owns the transition
-to real tasks - kernel threads first, user processes later - without breaking
-interrupts or memory safety.
+The current kernel runs preemptive round-robin kernel threads in ring 0;
+processes, user mode and syscalls arrive in later stages. This skill owns the
+execution model without breaking interrupts or memory safety.
+
+## Current implementation (M4 stages 1-2, verified)
+
+- Kernel threads (`src/thread.c`): 16 TCB slots, 32 KiB guarded stacks, create/
+  exit/yield/sleep, context switch in `src/arch/thread.asm`.
+- Preemptive round-robin: FIFO ready queue, 5-tick slice from the APIC timer,
+  context switches in a post-EOI hook (`irq_set_post_eoi_hook`).
+- Blocking: sleep list, wait queues with atomic test-and-block under
+  interrupt-disabled sections, a mutex built on them.
+- PMM and heap critical sections disable interrupts, so preemption cannot
+  corrupt allocator state.
+- Verified: 20/20 boot checks and 20/20 self-tests across ESP, ISO, 2 GiB,
+  5 GiB, `-smp 2` and `-cpu max`. Details in `docs/scheduler.md`.
 
 ## Engineering responsibilities
 

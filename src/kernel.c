@@ -160,6 +160,7 @@ void kernel_main(const boot_info_t *info)
               (unsigned long long)(khz / 1000u), (unsigned long long)(khz % 1000u));
     boot_ok(line);
 
+    sched_start();
     kprintf("\n");
     shell_run();
 }

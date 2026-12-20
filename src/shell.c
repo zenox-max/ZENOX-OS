@@ -821,21 +821,22 @@ static void test_timer(void)
     timer_wait_ticks(5);
     uint64_t dt = timer_ticks() - t0;
 
-    /* Accuracy over 200 ms measured independently with the TSC. */
+    /* Accuracy: how long do 20 hlt ticks take, measured with the TSC? */
     uint64_t khz = timer_tsc_khz();
     uint64_t c0 = rdtsc();
     uint64_t s0 = timer_ticks();
-    uint64_t window = khz * 200u;
-    while ((rdtsc() - c0) < window) {
-    }
-    uint64_t measured = timer_ticks() - s0;
+    timer_wait_ticks(20);
+    uint64_t s1 = timer_ticks();
+    uint64_t c1 = rdtsc();
+    uint64_t elapsed_ms = khz ? (c1 - c0) / khz : 0;
 
     const char *source = timer_uses_tsc_deadline() ? "TSC-deadline" :
                          timer_uses_apic() ? "APIC" : "PIT";
     char detail[128];
-    ksnprintf(detail, sizeof(detail), "%s, %llu ticks in 200 ms (expect 20), 5-tick wait %llu",
-              source, (unsigned long long)measured, (unsigned long long)dt);
-    test_report(dt >= 5 && dt <= 10 && measured >= 18 && measured <= 22, "system timer + accuracy", detail);
+    ksnprintf(detail, sizeof(detail), "%s, 20 ticks took %llu ms (expect 200), 5-tick wait %llu",
+              source, (unsigned long long)elapsed_ms, (unsigned long long)dt);
+    test_report(dt >= 5 && dt <= 10 && (s1 - s0) >= 20 && elapsed_ms >= 180 && elapsed_ms <= 220,
+                "system timer + accuracy", detail);
 }
 
 static void test_dummy_handler(void)
@@ -1149,6 +1150,167 @@ static void test_threads(void)
     test_report(ok, "kernel threads + context switch", detail);
 }
 
+static volatile uint64_t g_preempt_a;
+static volatile uint64_t g_preempt_b;
+static volatile uint32_t g_preempt_done;
+
+static void preempt_worker(void *arg)
+{
+    volatile uint64_t *counter = (volatile uint64_t *)arg;
+    const uint64_t end = timer_ticks() + 15;
+    while (timer_ticks() < end) {
+        (*counter)++;
+    }
+    g_preempt_done++;
+}
+
+static void test_preemption(void)
+{
+    bool ok = true;
+    const uint64_t switches_before = thread_switches();
+    g_preempt_a = 0;
+    g_preempt_b = 0;
+    g_preempt_done = 0;
+
+    thread_t *a = thread_create("preempt-a", preempt_worker, (void *)&g_preempt_a);
+    thread_t *b = thread_create("preempt-b", preempt_worker, (void *)&g_preempt_b);
+    if (!a || !b) {
+        ok = false;
+    }
+    for (int i = 0; i < 100 && g_preempt_done < 2; i++) {
+        thread_sleep(2);
+    }
+    if (g_preempt_done != 2) {
+        ok = false;
+    }
+    /* Neither worker ever yields: progress in both proves timer preemption. */
+    if (g_preempt_a == 0 || g_preempt_b == 0) {
+        ok = false;
+    }
+    if (thread_switches() <= switches_before) {
+        ok = false;
+    }
+
+    char detail[128];
+    ksnprintf(detail, sizeof(detail), "CPU-bound threads never yield: %llu / %llu iterations, %llu switches",
+              (unsigned long long)g_preempt_a, (unsigned long long)g_preempt_b,
+              (unsigned long long)thread_switches());
+    test_report(ok, "preemptive round-robin", detail);
+}
+
+static void test_sleep(void)
+{
+    const uint64_t t0 = timer_ticks();
+    thread_sleep(5);
+    const uint64_t dt = timer_ticks() - t0;
+    char detail[96];
+    ksnprintf(detail, sizeof(detail), "slept %llu ticks (requested 5)", (unsigned long long)dt);
+    test_report(dt >= 5 && dt <= 8, "sleep and wake", detail);
+}
+
+static mutex_t g_test_mutex;
+static volatile uint64_t g_shared_counter;
+static volatile uint32_t g_mutex_done;
+
+static void mutex_worker(void *arg)
+{
+    (void)arg;
+    for (int i = 0; i < 300; i++) {
+        mutex_lock(&g_test_mutex);
+        uint64_t v = g_shared_counter;
+        for (volatile int j = 0; j < 30; j++) {
+        }
+        g_shared_counter = v + 1;
+        mutex_unlock(&g_test_mutex);
+        thread_yield();
+    }
+    g_mutex_done++;
+}
+
+static void test_mutex(void)
+{
+    bool ok = true;
+    mutex_init(&g_test_mutex);
+    g_shared_counter = 0;
+    g_mutex_done = 0;
+
+    thread_t *a = thread_create("mutex-a", mutex_worker, NULL);
+    thread_t *b = thread_create("mutex-b", mutex_worker, NULL);
+    if (!a || !b) {
+        ok = false;
+    }
+    for (int i = 0; i < 200 && g_mutex_done < 2; i++) {
+        thread_sleep(2);
+    }
+    if (g_mutex_done != 2) {
+        ok = false;
+    }
+    if (g_shared_counter != 600) {
+        ok = false;
+    }
+
+    char detail[96];
+    ksnprintf(detail, sizeof(detail), "2 x 300 guarded increments -> %llu (expected 600)",
+              (unsigned long long)g_shared_counter);
+    test_report(ok, "mutex mutual exclusion", detail);
+}
+
+static wait_queue_t g_test_wq;
+static volatile uint32_t g_seq;
+static volatile uint32_t g_seen;
+static volatile int g_consumer_stop;
+
+static void consumer_thread(void *arg)
+{
+    (void)arg;
+    while (!g_consumer_stop) {
+        const uint64_t flags = irq_save();
+        while (g_seq == g_seen && !g_consumer_stop) {
+            wait_queue_wait(&g_test_wq);
+        }
+        if (g_seq != g_seen) {
+            g_seen = g_seq;
+        }
+        irq_restore(flags);
+    }
+}
+
+static void test_wait_queue(void)
+{
+    bool ok = true;
+    wait_queue_init(&g_test_wq);
+    g_seq = 0;
+    g_seen = 0;
+    g_consumer_stop = 0;
+
+    thread_t *c = thread_create("consumer", consumer_thread, NULL);
+    if (!c) {
+        ok = false;
+    }
+    for (uint32_t i = 1; i <= 100; i++) {
+        const uint64_t flags = irq_save();
+        g_seq = i;
+        wait_queue_wake_all(&g_test_wq);
+        irq_restore(flags);
+        thread_yield();
+    }
+    for (int i = 0; i < 100 && g_seen < 100; i++) {
+        thread_sleep(1);
+    }
+    const uint64_t flags = irq_save();
+    g_consumer_stop = 1;
+    wait_queue_wake_all(&g_test_wq);
+    irq_restore(flags);
+
+    if (g_seen != 100) {
+        ok = false; /* a lost wakeup would leave the consumer asleep */
+    }
+
+    char detail[96];
+    ksnprintf(detail, sizeof(detail), "100 wakeups consumed: %llu", (unsigned long long)g_seen);
+    test_report(ok, "wait queue / lost wakeup", detail);
+}
+
 static int cmd_selftest(int argc, char **argv)
 {
     (void)argc;
@@ -1176,6 +1338,10 @@ static int cmd_selftest(int argc, char **argv)
     test_apic();
     test_smp();
     test_threads();
+    test_preemption();
+    test_sleep();
+    test_mutex();
+    test_wait_queue();
 
     int cpp_failures = cpp_selftest();
     char cpp_detail[64];

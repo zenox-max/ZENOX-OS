@@ -17,14 +17,16 @@ Verified on this machine (QEMU + OVMF, q35):
 - Boots from a FAT ESP directory **and** from a generated UEFI ISO.
 - Boot integration test: **20/20 checks passed** at 256 MiB, 2048 MiB and
   5120 MiB, with SMP topology and `-cpu max` variants.
-- Kernel self-tests: **15/15 passed** (including ACPI, APIC/vector registry,
-  SMP discovery, paging, protection, the slab heap and the C++ runtime).
-- 4-level paging with W^X kernel protection, NX, and a guarded kernel stack.
+- Kernel self-tests: **20/20 passed** (including threads, preemptive
+  round-robin, sleep/wake, mutex, wait queue, ACPI, APIC, paging, protection
+  and the slab heap).
+- 4-level paging with W^X kernel protection, NX, and guarded kernel stacks.
 - ACPI table discovery (FADT/MADT/HPET), LAPIC + IOAPIC interrupt routing with
-  a documented 8259 PIC fallback, and an APIC timer tick.
-- Interactive shell with line editing, history, tab completion and 16 commands:
-  `help about clear cpu date echo logo mem memmap acpi irq cpus poweroff reboot selftest uptime`.
-- Not yet present: user mode, scheduler, storage, networking, desktop.
+  a documented 8259 PIC fallback, an APIC timer tick, and preemptive kernel
+  threads with sleep, wait queues and mutexes.
+- Interactive shell with line editing, history, tab completion and 17 commands:
+  `help about clear cpu date echo logo mem memmap acpi irq cpus threads poweroff reboot selftest uptime`.
+- Not yet present: user mode, processes, storage, networking, desktop.
 
 See [PROJECT_STATUS.md](PROJECT_STATUS.md) for the detailed, evidence-based
 status.

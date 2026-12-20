@@ -82,6 +82,9 @@ transitions.
   `src/arch/isr.asm`; never change one without the other.
 - `fault_ctx_t` (`src/fault.c`) mirrors the offsets used by
   `src/arch/fault.asm`; static asserts enforce them.
+- `thread_switch` (`src/arch/thread.asm`) must preserve every Windows x64
+  callee-saved register: RBX, RBP, RDI, RSI, R12-R15. Omitting RDI/RSI once
+  corrupted a live local into a trap-flag value.
 - `src/arch/entry.asm` owns `zenox_entry`: it switches to the guarded kernel
   stack and tail-jumps to `kernel_main`, keeping RCX (the boot info pointer).
 - Keep RSP 16-byte aligned before every `call` into C.

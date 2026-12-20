@@ -16,7 +16,8 @@ Last updated: 2026-12-20
   generation, architecture/boot/memory docs.
 - **M1 - C++ freestanding foundation**: complete.
 - **M2 - paging and memory protection**: complete.
-- **M3 - platform and interrupt-controller modernization**: **complete**.
+- **M3 - platform and interrupt-controller modernization**: complete.
+- **M4 - execution model**: **stages 1-2 complete** (kernel threads, preemptive scheduler); stages 3-5 (processes, syscalls, user mode) awaiting authorization.
 
 ## M3 summary
 
@@ -42,29 +43,41 @@ Last updated: 2026-12-20
   and handler duration measured in TSC cycles (true hardware interrupt latency
   is not claimed).
 
+## M4 stages 1-2 summary
+
+- **Stage 1 - kernel threads** (`src/thread.c/.h`, `src/arch/thread.asm`):
+  thread control blocks, per-thread 32 KiB guarded kernel stacks, creation,
+  exit, state management, context switching and cooperative scheduling.
+- **Stage 2 - preemptive scheduler**: round-robin ready queue, APIC-timer
+  preemption with a 5-tick slice, the post-EOI switch hook, sleep/wake, wait
+  queues, a mutex, and interrupt-safe PMM/heap critical sections.
+- Switches only happen after the interrupt controller is acknowledged; the
+  scheduler never runs with a lock held or from an unacknowledged IRQ.
+- Documented in `docs/scheduler.md`.
+
 ## Build status
 
 - `.\build.ps1` - **passing**. Produces
-  `build/esp/EFI/BOOT/BOOTX64.EFI` (74,240 bytes, PE32+, EFI application,
-  entry `efi_entry`) and `build/zenox.iso` (8,517,632 bytes).
+  `build/esp/EFI/BOOT/BOOTX64.EFI` (82,432 bytes, PE32+, EFI application,
+  entry `efi_entry`) and `build/zenox.iso` (8,525,824 bytes).
 - Toolchain: Clang 23.1.7, NASM 3.02, lld-link 23.1.7, QEMU 11.2.0, Python 3.15.
 
 ## Test results (verified)
 
 | Configuration | Result |
 |---|---|
-| ESP, 256 MiB | **20/20 boot checks**, 15/15 self-tests |
-| ISO, 256 MiB | **20/20 boot checks**, 15/15 self-tests |
-| ESP, 2048 MiB | **20/20 boot checks**, 15/15 self-tests |
-| ESP, 5120 MiB (RAM above 4 GiB) | **20/20 boot checks**, 15/15 self-tests |
-| ESP, `-smp 2` | **20/20 boot checks**, 15/15 self-tests |
-| ESP, `-cpu max` | **20/20 boot checks**, 15/15 self-tests |
+| ESP, 256 MiB | **20/20 boot checks**, 20/20 self-tests |
+| ISO, 256 MiB | **20/20 boot checks**, 20/20 self-tests |
+| ESP, 2048 MiB | **20/20 boot checks**, 20/20 self-tests |
+| ESP, 5120 MiB (RAM above 4 GiB) | **20/20 boot checks**, 20/20 self-tests |
+| ESP, `-smp 2` | **20/20 boot checks**, 20/20 self-tests |
+| ESP, `-cpu max` | **20/20 boot checks**, 20/20 self-tests |
 
-The 15 kernel self-test suites: strings, framebuffer, PMM, heap
+The 20 kernel self-test suites include strings, framebuffer, PMM, heap
 (slab/large/aligned/free/reuse/double-free), IDT (256 gates), timer accuracy,
-RTC, CPUID/TSC, COM1/i8042, paging, protection and fault recovery, ACPI
-discovery/validation, APIC + vector registry (incl. spurious path and PIC
-fallback registration), SMP topology, C++ runtime.
+RTC, CPUID/TSC, COM1/i8042, paging, protection and fault recovery, ACPI,
+APIC + vector registry, SMP topology, kernel threads, preemptive round-robin,
+sleep/wake, mutex, wait queue/lost wakeup, and the C++ runtime.
 
 ## Verified limitations
 
@@ -93,6 +106,18 @@ missing `PTE_NX`; PMM bitmap placed at physical address 0 masquerading as NULL.
 a polled PIT window (independent of interrupts and more accurate), and the
 panic path de-duplicated on serial.
 
+**M4 stages 1-2**:
+
+- `thread_switch` preserved only six registers, but the Windows x64 ABI also
+  treats RDI and RSI as callee-saved; a live local was corrupted into a
+  trap-flag value, causing a #DB panic in `thread_sleep`.
+- PIT channel 0 in mode 3 generated two IRQs per period through the I/O APIC,
+  halving the measured TSC clock; mode 2 (rate generator) is now used.
+- The APIC timer was calibrated in a busy-wait window but runs in the hlt
+  regime under emulation; calibration now waits on PIT interrupts with `hlt`.
+- A thread woken from sleep could wait up to a full time slice; the idle thread
+  now reschedules immediately when something wakes.
+
 ## Other known limitations
 
 - Identity-mapped kernel only; no per-process address spaces, user mode or
@@ -100,23 +125,27 @@ panic path de-duplicated on serial.
 - Empty slab pages are not reclaimed; the heap is not IRQ-safe.
 - No 1 GiB pages, swap, page cache or demand paging.
 - Fault recovery only for explicit probes; other kernel faults are fatal.
+- Threads have no priorities, no per-thread FPU state, no console
+  serialization and no explicit join (see `docs/scheduler.md`).
 - The `tools/ovmf` blobs are unused and can be removed after review.
 
-## Next milestone (M4) - proposed, awaiting authorization
+## M4 remaining stages (3-5) - awaiting authorization
 
-**Execution model: threads, scheduler, syscalls and user mode**
+Stages 1-2 are complete (see above). Remaining:
 
-1. Kernel threads with per-task kernel stacks and guard pages.
-2. Preemptive round-robin/priority scheduler driven by the APIC timer.
-3. Blocking primitives: wait queues, mutexes, sleep/wake.
-4. TSS + IST stacks and a syscall entry path (`syscall`/`sysret`).
-5. Per-process address spaces (extending `paging.c`) and an ELF loader.
-6. User mode with validated syscall arguments; shell eventually moves to user.
-7. Tests: two-thread preemption, sleep/wake, lost-wakeup, stack overflow,
-   user/kernel isolation, and the full existing matrix kept green.
+- **Stage 3 - process infrastructure**: process structures, independent
+  address spaces, resource ownership and cleanup, safe address-space switching.
+- **Stage 4 - system calls**: TSS + IST stacks, SYSCALL/SYSRET entry, a
+  documented ABI, argument and user-pointer validation.
+- **Stage 5 - ELF64 loading and user mode**: validated loader, segment
+  permissions, user/kernel stack separation, a minimal user test program, and
+  the kernel shell kept operational until user space is verified.
+- **Stage 6 - testing**: process isolation, user/kernel protection, syscall
+  validation, ELF loading, two isolated user processes, and the full M0-M3
+  matrix.
 
-Exit criteria: two isolated user processes run concurrently under a
-preemptive scheduler, with all prior boot/protection/ACPI/APIC tests passing.
+Exit criteria: two isolated user processes execute concurrently under the
+preemptive scheduler while every previous milestone test stays green.
 
 ## Dependencies
 

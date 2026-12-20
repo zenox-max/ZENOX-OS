@@ -36,15 +36,46 @@ typedef struct thread {
     struct thread *prev;
 } thread_t;
 
+typedef struct wait_queue {
+    thread_t *head;
+    thread_t *tail;
+} wait_queue_t;
+
+typedef struct mutex {
+    thread_t     *owner;
+    wait_queue_t  waiters;
+} mutex_t;
+
 void      thread_init(void);
 thread_t *thread_create(const char *name, void (*entry)(void *), void *arg);
 void      thread_yield(void);
 void      thread_exit(void) __attribute__((noreturn));
+void      thread_sleep(uint64_t ticks);
 thread_t *thread_current(void);
 uint32_t  thread_count(void);
 uint64_t  thread_switches(void);
 const thread_t *thread_at(uint32_t index);
 void      thread_reap(void);
+
+/* Preemption: started once the scheduler and timer are ready. */
+void      sched_start(void);
+void      sched_tick(void);
+
+/* Wait queues. wait_queue_wait() must be called with interrupts disabled
+ * (it is the blocking half of an atomic test-and-block), and returns with
+ * interrupts still disabled. Wake functions are safe in IRQ or thread
+ * context. */
+void      wait_queue_init(wait_queue_t *wq);
+void      wait_queue_wait(wait_queue_t *wq);
+void      wait_queue_wake_one(wait_queue_t *wq);
+void      wait_queue_wake_all(wait_queue_t *wq);
+
+/* Mutexes may sleep and must never be used in interrupt context. */
+void      mutex_init(mutex_t *m);
+void      mutex_lock(mutex_t *m);
+void      mutex_unlock(mutex_t *m);
+
+bool      sched_started(void);
 
 #ifdef __cplusplus
 }

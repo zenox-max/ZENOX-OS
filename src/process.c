@@ -1,38 +1,47 @@
 #include "process.h"
+#include "elf.h"
 #include "memory.h"
 #include "thread.h"
 #include "io.h"
 #include "string.h"
 
 /*
- * Process infrastructure (M4 stage 3).
+ * Process infrastructure (M4 stages 3 and 5).
  *
  * Every process owns a PML4 whose kernel-window entries are shared with the
- * kernel master address space and whose user window is private. In this stage
- * processes are kernel-mode containers: they prove address-space isolation
- * before user mode exists in stage 5.
+ * kernel master address space and whose user window is private. A user process
+ * has exactly one owning thread; when that thread dies the scheduler's reaper
+ * destroys the address space after the context switch (never while active).
  */
 
+#define EXIT_RECORD_MAX 8
+
 static process_t g_processes[PROCESS_MAX];
-static process_t *g_current;
-static uint32_t   g_next_pid = 1;
-static uint64_t   g_created;
-static uint64_t   g_exited;
-static uint64_t   g_switches;
+static uint32_t  g_next_pid = 1;
+static uint64_t  g_created;
+static uint64_t  g_exited;
+static uint64_t  g_switches;
+
+static process_exit_record_t g_exit_records[EXIT_RECORD_MAX];
+static uint32_t g_exit_record_count;
+
+extern void enter_user_mode(uint64_t rip, uint64_t rsp, uint64_t arg1, uint64_t arg2)
+    __attribute__((noreturn));
 
 void process_init(void)
 {
     memset(g_processes, 0, sizeof(g_processes));
+    memset(g_exit_records, 0, sizeof(g_exit_records));
     process_t *kernel = &g_processes[0];
     kernel->pid = 0;
     strncpy(kernel->name, "kernel", PROCESS_NAME_MAX - 1);
     kernel->state = PROCESS_RUNNING;
     kernel->pml4 = paging_kernel_root();
-    g_current = kernel;
     g_next_pid = 1;
     g_created = 0;
     g_exited = 0;
     g_switches = 0;
+    g_exit_record_count = 0;
 }
 
 process_t *process_kernel(void)
@@ -42,7 +51,11 @@ process_t *process_kernel(void)
 
 process_t *process_current(void)
 {
-    return g_current;
+    thread_t *t = thread_current();
+    if (t && t->process) {
+        return (process_t *)t->process;
+    }
+    return &g_processes[0];
 }
 
 const process_t *process_at(uint32_t index)
@@ -120,15 +133,29 @@ bool process_enter(process_t *p)
         return false;
     }
     const uint64_t flags = irq_save();
-    if (g_current && g_current != p && g_current->state == PROCESS_RUNNING) {
-        g_current->state = PROCESS_READY;
+    process_t *prev = process_current();
+    if (prev && prev != p && prev->state == PROCESS_RUNNING) {
+        prev->state = PROCESS_READY;
+    }
+    thread_t *t = thread_current();
+    if (t) {
+        t->process = p;
     }
     thread_set_address_space(p->pml4);
-    g_current = p;
     p->state = PROCESS_RUNNING;
     g_switches++;
     irq_restore(flags);
     return true;
+}
+
+void process_destroy(process_t *p)
+{
+    if (p == NULL || p == &g_processes[0] || p->pml4 == 0) {
+        return;
+    }
+    paging_destroy_address_space(p->pml4);
+    memset(p, 0, sizeof(*p));
+    g_exited++;
 }
 
 bool process_exit(process_t *p)
@@ -140,11 +167,27 @@ bool process_exit(process_t *p)
     if (thread_address_space() == p->pml4) {
         process_enter(process_kernel());
     }
-    paging_destroy_address_space(p->pml4);
-    memset(p, 0, sizeof(*p));
-    g_exited++;
+    process_destroy(p);
     irq_restore(flags);
     return true;
+}
+
+void process_reap(process_t *p)
+{
+    if (p == NULL || p == &g_processes[0] || p->pml4 == 0) {
+        return;
+    }
+    /* Never tear down an address space that is still active. */
+    if (p->pml4 == thread_address_space()) {
+        return;
+    }
+    for (uint32_t i = 0; i < THREAD_MAX; i++) {
+        const thread_t *t = thread_at(i);
+        if (t && t->state != THREAD_UNUSED && t->cr3 == p->pml4) {
+            return;
+        }
+    }
+    process_destroy(p);
 }
 
 void process_stats(uint64_t *created, uint64_t *exited, uint64_t *switches)
@@ -152,4 +195,98 @@ void process_stats(uint64_t *created, uint64_t *exited, uint64_t *switches)
     *created = g_created;
     *exited = g_exited;
     *switches = g_switches;
+}
+
+void process_record_exit(process_t *p, uint64_t status)
+{
+    if (p == NULL || p == process_kernel() || p->exit_valid) {
+        return;
+    }
+    const uint64_t flags = irq_save();
+    p->exit_status = (int64_t)status;
+    p->exit_valid = 1;
+    process_exit_record_t *r = &g_exit_records[g_exit_record_count % EXIT_RECORD_MAX];
+    r->pid = p->pid;
+    r->status = status;
+    r->valid = 1;
+    g_exit_record_count++;
+    irq_restore(flags);
+}
+
+uint32_t process_exit_record_count(void)
+{
+    return g_exit_record_count;
+}
+
+const process_exit_record_t *process_exit_record(uint32_t index)
+{
+    if (index >= g_exit_record_count || index + EXIT_RECORD_MAX < g_exit_record_count) {
+        return NULL;
+    }
+    return &g_exit_records[index % EXIT_RECORD_MAX];
+}
+
+static void user_trampoline(void *arg)
+{
+    process_t *p = (process_t *)arg;
+    process_enter(p);
+    enter_user_mode(p->entry, p->stack_top - 8, p->mode, p->probe);
+    __builtin_unreachable();
+}
+
+bool process_spawn_user(const char *name, const void *elf, size_t size,
+                        uint64_t mode, uint64_t probe, uint64_t *canary_out)
+{
+    const uint64_t flags = irq_save();
+    process_t *p = process_create(name);
+    if (!p) {
+        irq_restore(flags);
+        return false;
+    }
+
+    elf_info_t info;
+    if (elf_load(elf, size, p, &info) != ELF_OK) {
+        process_destroy(p);
+        irq_restore(flags);
+        return false;
+    }
+
+    /* User stack at the top of the private window. */
+    const uint64_t stack_base = PAGING_USER_BASE + PAGING_USER_WINDOW - USER_STACK_PAGES * PAGE_SIZE;
+    for (uint32_t i = 0; i < USER_STACK_PAGES; i++) {
+        if (!process_map_page(p, stack_base + (uint64_t)i * PAGE_SIZE, PTE_WRITE | PTE_NX)) {
+            process_destroy(p);
+            irq_restore(flags);
+            return false;
+        }
+    }
+    p->stack_top = stack_base + USER_STACK_PAGES * PAGE_SIZE;
+
+    /* Per-process canary page just below the stack, unique per pid. */
+    const uint64_t canary_va = stack_base - (uint64_t)(p->pid + 1u) * PAGE_SIZE;
+    if (!process_map_page(p, canary_va, PTE_WRITE | PTE_NX)) {
+        process_destroy(p);
+        irq_restore(flags);
+        return false;
+    }
+    page_flags_t f;
+    if (paging_query_in(p->pml4, canary_va, &f)) {
+        *(volatile uint64_t *)(uintptr_t)f.phys = 0xCAFED00D00000000ull | p->pid;
+    }
+    p->canary_va = canary_va;
+    if (canary_out) {
+        *canary_out = canary_va;
+    }
+
+    p->entry = info.entry;
+    p->mode = mode;
+    p->probe = probe;
+
+    if (!thread_create(name, user_trampoline, p)) {
+        process_destroy(p);
+        irq_restore(flags);
+        return false;
+    }
+    irq_restore(flags);
+    return true;
 }

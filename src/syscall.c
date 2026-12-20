@@ -86,6 +86,10 @@ static uint64_t sys_exit(uint64_t status, uint64_t a2, uint64_t a3,
     if (thread_is_main()) {
         return (uint64_t)ZX_ERR(ZX_EPERM); /* never kill the shell thread */
     }
+    process_t *p = process_current();
+    if (p != process_kernel()) {
+        process_record_exit(p, status);
+    }
     g_last_exit_status = status;
     g_exit_count++;
     thread_exit();
@@ -191,8 +195,10 @@ void syscall_init(void)
     const uint32_t msr_efer = 0xC0000080u;
     wrmsr(msr_efer, rdmsr(msr_efer) | 1u);
 
-    /* STAR: SYSCALL CS/SS from bits 47:32, SYSRET base from bits 63:48. */
-    wrmsr(0xC0000081u, ((uint64_t)0x18 << 48) | ((uint64_t)0x08 << 32));
+    /* STAR: SYSCALL CS/SS from bits 47:32, SYSRET base from bits 63:48.
+     * SYSRET loads CS = base + 16 and SS = base + 8, so the base must be
+     * 0x10 to land on user code 0x20 and user data 0x18. */
+    wrmsr(0xC0000081u, ((uint64_t)0x10 << 48) | ((uint64_t)0x08 << 32));
     wrmsr(0xC0000082u, (uint64_t)(uintptr_t)syscall_entry); /* LSTAR */
     /* FMASK: clear IF, TF, DF, NT and AC on entry. */
     wrmsr(0xC0000084u, 0x200u | 0x100u | 0x400u | 0x4000u | 0x40000u);

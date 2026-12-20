@@ -1,7 +1,7 @@
 # ZenoxOS Processes and Address Spaces
 
-Status: M4 Stage 3 complete. Processes are kernel-mode address-space
-containers; user mode, syscalls and ELF loading are Stages 4-5 (not started).
+Status: M4 Stages 3 and 5 complete. Processes own private address spaces;
+user processes run in ring 3 with an ELF64 image and are destroyed after exit.
 
 ## Model
 
@@ -112,13 +112,6 @@ The `process isolation` self-test:
 - No user mode yet: a ring-0 kernel thread can still access every address
   space, so "cannot access kernel memory" is only enforced bit-wise, not by
   privilege, until Stage 5.
-- Processes are not scheduled as units; there is no process scheduler, no
-  thread ownership inside a process and no `fork`/`exec`.
-- No file descriptors, IPC, signals or exit status (Stage 5 adds termination
-  and status).
-- Address-space destruction assumes the process is not concurrently running
-  on another thread/CPU; SMP is parked.
-- No page sharing or copy-on-write.
 
 ## Next
 

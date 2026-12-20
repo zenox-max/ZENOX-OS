@@ -81,6 +81,10 @@ Initialization contract:
 | `src/syscall.c/.h` | Syscall ABI, dispatcher, registration, initial calls |
 | `src/uaccess.c/.h` | User pointer validation and bounded copies |
 | `src/arch/syscall.asm` | SYSCALL entry/return and the register-preservation test helper |
+| `src/elf.c/.h` | ELF64 validation, segment loading and rollback |
+| `src/arch/usermode.asm` | Validated IRETQ transition to ring 3 |
+| `src/arch/user_elf.asm` | Embeds the built user program into the kernel image |
+| `user/hello.c`, `user/user.ld` | Minimal static ELF64 user program and its layout |
 | `src/arch/thread.asm` | Context switch and new-thread bootstrap |
 | `src/arch/fault.asm` | Probe context save/restore, guarded read/write/exec |
 | `src/console.c/.h` | framebuffer terminal + COM1 mirror, `kprintf`/`ksnprintf`, status bar |

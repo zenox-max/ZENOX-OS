@@ -11,6 +11,7 @@
 #include "smp.h"
 #include "thread.h"
 #include "process.h"
+#include "elf.h"
 #include "syscall.h"
 #include "timer.h"
 #include "cpu.h"
@@ -477,6 +478,9 @@ static int cmd_irq(int argc, char **argv)
             timer_uses_apic() ? "APIC periodic" : "PIT 100 Hz");
     kprintf("  TSC        : ~%llu.%03llu MHz\n",
             (unsigned long long)(khz / 1000u), (unsigned long long)(khz % 1000u));
+    kprintf("  SYSCALL    : STAR %p LSTAR %p FMASK %p\n",
+            (void *)(uintptr_t)rdmsr(0xC0000081u), (void *)(uintptr_t)rdmsr(0xC0000082u),
+            (void *)(uintptr_t)rdmsr(0xC0000084u));
 
     kprintf("\n  Vector registry\n");
     for (int v = 32; v < 256; v++) {
@@ -559,6 +563,17 @@ static int cmd_procs(int argc, char **argv)
     kprintf("  %llu created, %llu exited, %llu address-space switches\n",
             (unsigned long long)created, (unsigned long long)exited,
             (unsigned long long)switches);
+    const uint32_t records = process_exit_record_count();
+    const uint32_t first = records > 8u ? records - 8u : 0u;
+    kprintf("  exit records (showing %u of %u):\n", (unsigned)(records - first), (unsigned)records);
+    for (uint32_t i = first; i < records; i++) {
+        const process_exit_record_t *r = process_exit_record(i);
+        if (r) {
+            kprintf("    pid %-3u status 0x%llx%s\n", (unsigned)r->pid,
+                    (unsigned long long)r->status,
+                    (r->status & 0x8000000000000000ull) ? " (fault)" : "");
+        }
+    }
     return 0;
 }
 
@@ -1557,6 +1572,235 @@ static void test_syscall(void)
     test_report(fails == 0, "system calls + user pointers", detail);
 }
 
+static void poke16(uint8_t *p, uint16_t v)
+{
+    memcpy(p, &v, 2);
+}
+
+static void poke32(uint8_t *p, uint32_t v)
+{
+    memcpy(p, &v, 4);
+}
+
+static void poke64(uint8_t *p, uint64_t v)
+{
+    memcpy(p, &v, 8);
+}
+
+static uint64_t peek64(const uint8_t *p)
+{
+    uint64_t v;
+    memcpy(&v, p, 8);
+    return v;
+}
+
+extern const uint8_t user_elf_start[];
+extern const uint8_t user_elf_end[];
+
+static void wait_threads_idle(void);
+
+static void test_elf(void)
+{
+    unsigned fails = 0;
+    const size_t size = (size_t)(user_elf_end - user_elf_start);
+    elf_info_t info = { 0 };
+
+    if (elf_validate(user_elf_start, size, &info) != ELF_OK) fails |= 1u << 0;
+    if (info.entry < info.exec_base || info.entry >= info.exec_base + PAGE_SIZE) fails |= 1u << 1;
+    if (info.segments < 3 || info.write_base == 0) fails |= 1u << 1;
+
+    uint8_t *mut = (uint8_t *)kmalloc(size);
+    if (!mut) {
+        fails |= 1u << 2;
+    } else {
+        const uint64_t phoff = peek64(user_elf_start + 32);
+        uint8_t *ph0 = mut + phoff;
+        uint8_t *ph1 = ph0 + 56;
+
+#define ELF_CASE(mutation, expected)                                          \
+        do {                                                                 \
+            memcpy(mut, user_elf_start, size);                                \
+            mutation;                                                        \
+            elf_info_t tmp;                                                  \
+            if (elf_validate(mut, size, &tmp) != (expected)) {                \
+                fails |= 1u << 3;                                            \
+            }                                                                \
+        } while (0)
+
+        ELF_CASE(mut[0] = 0, ELF_ERR_MAGIC);
+        ELF_CASE(mut[4] = 1, ELF_ERR_CLASS);
+        ELF_CASE(mut[5] = 2, ELF_ERR_DATA);
+        ELF_CASE(poke16(mut + 16, 3), ELF_ERR_TYPE);          /* ET_DYN */
+        ELF_CASE(poke16(mut + 18, 0x28), ELF_ERR_MACHINE);    /* ARM */
+        ELF_CASE(poke64(mut + 32, size + 16), ELF_ERR_PHDR);  /* phoff past end */
+        ELF_CASE(poke16(mut + 56, 0), ELF_ERR_PHDR);          /* no phdrs */
+        ELF_CASE(poke16(mut + 56, 0xFFFF), ELF_ERR_PHDR);     /* phnum overflow */
+        ELF_CASE(poke16(mut + 54, sizeof(uint64_t)), ELF_ERR_HEADER);
+        ELF_CASE(poke64(ph0 + 32, peek64(ph0 + 40) + 1), ELF_ERR_SEGMENT); /* filesz > memsz */
+        ELF_CASE(poke64(ph0 + 8, size), ELF_ERR_SEGMENT);     /* file range */
+        ELF_CASE(poke64(ph0 + 16, 0x1000), ELF_ERR_RANGE);    /* below window */
+        ELF_CASE(poke64(ph0 + 48, 3), ELF_ERR_ALIGN);         /* not a power of 2 */
+        ELF_CASE(poke32(ph0 + 4, 0x3), ELF_ERR_PERMISSION);   /* W+X */
+        ELF_CASE(poke64(mut + 24, 0), ELF_ERR_ENTRY);         /* entry 0 */
+        ELF_CASE(poke64(mut + 24, 0x00007F0000000000ull), ELF_ERR_ENTRY);
+        ELF_CASE(poke64(ph1 + 16, peek64(ph0 + 16)); poke64(ph1 + 8, peek64(ph0 + 8)),
+                 ELF_ERR_OVERLAP);
+#undef ELF_CASE
+        kfree(mut);
+    }
+
+    /* Successful load and segment permissions. */
+    mem_stats_t m0, m1;
+    wait_threads_idle();
+    pmm_stats(&m0);
+    process_t *p = process_create("elf-test");
+    if (!p) {
+        fails |= 1u << 4;
+    } else {
+        elf_info_t li;
+        if (elf_load(user_elf_start, size, p, &li) != ELF_OK) fails |= 1u << 4;
+        page_flags_t f;
+        if (!paging_query_in(p->pml4, li.entry, &f) || !f.present || !f.user ||
+            f.write || !f.exec) {
+            fails |= 1u << 5; /* text is user RX */
+        }
+        if (!paging_query_in(p->pml4, li.write_base, &f) || !f.present || !f.user ||
+            !f.write || f.exec) {
+            fails |= 1u << 5; /* data is user RW NX */
+        } else {
+            const uint8_t *phys = (const uint8_t *)(uintptr_t)f.phys;
+            for (int i = 0; i < 64; i++) {
+                if (phys[i] != 0) {
+                    fails |= 1u << 6; /* BSS must be zeroed */
+                    break;
+                }
+            }
+        }
+        process_exit(p);
+    }
+    pmm_stats(&m1);
+    if (m1.free_pages != m0.free_pages) {
+        fails |= 1u << 7; /* loaded pages are reclaimed with the address space */
+    }
+
+    /* Rollback: pre-map a page of the last segment, force a mid-load failure,
+     * then verify the loader's earlier mappings are gone and the pre-existing
+     * page is untouched. */
+    wait_threads_idle();
+    pmm_stats(&m0);
+    p = process_create("elf-rollback");
+    if (!p) {
+        fails |= 1u << 8;
+    } else {
+        if (!process_map_page(p, info.write_base, PTE_WRITE | PTE_NX)) fails |= 1u << 8;
+        elf_info_t tmp;
+        if (elf_load(user_elf_start, size, p, &tmp) != ELF_ERR_OVERLAP) fails |= 1u << 10;
+        page_flags_t rf;
+        if (paging_query_in(p->pml4, info.exec_base, &rf)) fails |= 1u << 11;
+        if (!paging_query_in(p->pml4, info.write_base, &rf)) fails |= 1u << 12;
+        process_exit(p);
+    }
+    pmm_stats(&m1);
+    if (m1.free_pages != m0.free_pages) fails |= 1u << 9;
+
+    char detail[160];
+    if (fails == 0) {
+        ksnprintf(detail, sizeof(detail),
+                  "%llu-byte ELF64, %u segments, RX/R/RW-NX enforced, BSS zeroed, malformed images rejected, rollback verified",
+                  (unsigned long long)size, (unsigned)info.segments);
+    } else {
+        ksnprintf(detail, sizeof(detail), "failure bitmask 0x%x", fails);
+    }
+    test_report(fails == 0, "ELF64 loader + validation", detail);
+}
+
+static void wait_threads_idle(void)
+{
+    for (int i = 0; i < 200 && thread_count() > 2; i++) {
+        thread_yield();
+    }
+    thread_reap();
+}
+
+static bool wait_exit_records(uint32_t target, uint32_t timeout_ticks)
+{
+    const uint64_t end = timer_ticks() + timeout_ticks;
+    while (process_exit_record_count() < target && timer_ticks() < end) {
+        thread_sleep(1);
+    }
+    return process_exit_record_count() >= target;
+}
+
+static bool record_is_fault(const process_exit_record_t *r)
+{
+    return r != NULL && r->valid && (r->status & 0x8000000000000000ull) != 0;
+}
+
+static bool record_is_normal(const process_exit_record_t *r)
+{
+    return r != NULL && r->valid && (r->status & 0x8000000000000000ull) == 0 && r->status != 0;
+}
+
+static void test_usermode(void)
+{
+    unsigned fails = 0;
+    const size_t size = (size_t)(user_elf_end - user_elf_start);
+
+    wait_threads_idle();
+    mem_stats_t m0, m1;
+    pmm_stats(&m0);
+    const uint64_t irqs0 = thread_user_irqs();
+
+    /* 1. Two concurrent user processes, preempted by the timer. */
+    uint32_t rec0 = process_exit_record_count();
+    if (!process_spawn_user("user-a", user_elf_start, size, 0, 0, NULL)) fails |= 1u << 0;
+    if (!process_spawn_user("user-b", user_elf_start, size, 0, 0, NULL)) fails |= 1u << 0;
+    if (!wait_exit_records(rec0 + 2, 500)) fails |= 1u << 1;
+    const process_exit_record_t *r0 = process_exit_record(rec0);
+    const process_exit_record_t *r1 = process_exit_record(rec0 + 1);
+    if (!record_is_normal(r0) || !record_is_normal(r1)) fails |= 1u << 2;
+    if (r0 && r1 && r0->status == r1->status) fails |= 1u << 2;
+    if (thread_user_irqs() <= irqs0) fails |= 1u << 3; /* timer hit ring 3 */
+
+    /* 2. Cross-process probe: user-d must not reach user-c's private page. */
+    rec0 = process_exit_record_count();
+    uint64_t canary = 0;
+    if (!process_spawn_user("user-c", user_elf_start, size, 0, 0, &canary)) fails |= 1u << 4;
+    if (!process_spawn_user("user-d", user_elf_start, size, 2, canary, NULL)) fails |= 1u << 4;
+    if (!wait_exit_records(rec0 + 2, 500)) fails |= 1u << 5;
+    r0 = process_exit_record(rec0);
+    r1 = process_exit_record(rec0 + 1);
+    if (!((record_is_normal(r0) && record_is_fault(r1)) ||
+          (record_is_fault(r0) && record_is_normal(r1)))) {
+        fails |= 1u << 6;
+    }
+
+    /* 3. User-mode access to kernel memory must terminate the process. */
+    rec0 = process_exit_record_count();
+    if (!process_spawn_user("user-e", user_elf_start, size, 1,
+                            (uint64_t)(uintptr_t)&g_test_pass, NULL)) {
+        fails |= 1u << 7;
+    }
+    if (!wait_exit_records(rec0 + 1, 500)) fails |= 1u << 7;
+    if (!record_is_fault(process_exit_record(rec0))) fails |= 1u << 8;
+
+    /* 4. Nothing leaked: every thread, stack, table and page is reclaimed. */
+    wait_threads_idle();
+    pmm_stats(&m1);
+    if (m1.free_pages != m0.free_pages) fails |= 1u << 9;
+
+    char detail[160];
+    if (fails == 0) {
+        ksnprintf(detail, sizeof(detail),
+                  "2 concurrent ring-3 processes, %llu ring-3 timer IRQs, cross-process and kernel probes terminated, pages reclaimed",
+                  (unsigned long long)(thread_user_irqs() - irqs0));
+    } else {
+        ksnprintf(detail, sizeof(detail), "failure bitmask 0x%x (free %llu -> %llu)",
+                  fails, (unsigned long long)m0.free_pages, (unsigned long long)m1.free_pages);
+    }
+    test_report(fails == 0, "ring 3 user mode + process lifecycle", detail);
+}
+
 static int cmd_selftest(int argc, char **argv)
 {
     (void)argc;
@@ -1591,6 +1835,8 @@ static int cmd_selftest(int argc, char **argv)
     test_process();
     test_tss();
     test_syscall();
+    test_elf();
+    test_usermode();
 
     int cpp_failures = cpp_selftest();
     char cpp_detail[64];

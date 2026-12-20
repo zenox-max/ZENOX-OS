@@ -48,6 +48,9 @@ high canonical
 - Kernel mappings are shared by every address space; each process has a
   private 1 TiB user window at 64 TiB (`PAGING_USER_BASE`, PML4 entries
   128-129) with `PTE_USER` set at every level (`docs/processes.md`).
+- In a user process the window holds the ELF segments (user RX / R / RW-NX),
+  a 4-page user stack at the top and a per-process canary page below it. User
+  pages are `U/S = 1`; kernel mappings are `U/S = 0` (`docs/user-mode.md`).
 - Nothing else is mapped: no arbitrary MMIO, no device memory beyond the
   framebuffer, LAPIC and I/O APIC pages.
 

@@ -4,6 +4,9 @@
 #include "string.h"
 #include "fault.h"
 #include "irq.h"
+#include "process.h"
+#include "thread.h"
+#include "paging.h"
 #include "serial.h"
 #include "memory.h"
 
@@ -262,8 +265,25 @@ void isr_dispatch(interrupt_frame_t *frame)
         }
     }
     if (frame->vector < 32) {
+        if ((frame->cs & 3u) == 3u) {
+            /* A fault from ring 3 terminates the user process; it must never
+             * panic the kernel. */
+            process_t *p = process_current();
+            kprintf("\n[user fault] vector %llu at RIP %p, CR2 %p, error 0x%llx, CS 0x%llx SS 0x%llx, CR3 %p, pid %u - terminating\n",
+                    (unsigned long long)frame->vector, (void *)(uintptr_t)frame->rip,
+                    (void *)(uintptr_t)read_cr2(), (unsigned long long)frame->error_code,
+                    (unsigned long long)frame->cs, (unsigned long long)frame->ss,
+                    (void *)(uintptr_t)read_cr3(), (unsigned)p->pid);
+            if (p != process_kernel()) {
+                process_record_exit(p, 0x8000000000000000ull | frame->vector);
+            }
+            thread_exit();
+        }
         exception_handler(frame);
         return; /* not reached */
+    }
+    if ((frame->cs & 3u) == 3u) {
+        thread_note_user_irq();
     }
     irq_dispatch_vector((uint8_t)frame->vector);
 }

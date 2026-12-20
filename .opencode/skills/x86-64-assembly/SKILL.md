@@ -89,6 +89,12 @@ transitions.
   and RBX is callee-saved.
 - A helper that loads argument registers for a `SYSCALL` must still preserve
   its own caller's callee-saved registers (save RDI/RSI around the call).
+- `SYSRET` must be emitted in its 64-bit form (REX.W). Plain `sysret` in NASM
+  is the 32-bit compatibility form and truncates RIP to ECX.
+- `STAR[63:48]` is the base for SYSRET selectors: CS = base + 16, SS = base + 8.
+  With the ZenoxOS GDT (user data 0x18, user code 0x20) the base must be 0x10.
+- `IRETQ` frames are always five qwords in long mode (RIP, CS, RFLAGS, RSP, SS),
+  even when returning to the same privilege level.
 - `src/arch/entry.asm` owns `zenox_entry`: it switches to the guarded kernel
   stack and tail-jumps to `kernel_main`, keeping RCX (the boot info pointer).
 - Keep RSP 16-byte aligned before every `call` into C.

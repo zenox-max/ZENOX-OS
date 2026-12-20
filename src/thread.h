@@ -7,6 +7,8 @@
 extern "C" {
 #endif
 
+struct process;
+
 #define THREAD_MAX         16
 #define THREAD_STACK_PAGES 8 /* 32 KiB kernel stack per thread */
 #define THREAD_NAME_MAX    16
@@ -29,6 +31,7 @@ typedef struct thread {
     uint64_t stack_top;
     bool     owned_stack;  /* stack came from the PMM                  */
     uint64_t cr3;          /* address space this thread runs in        */
+    struct process *process; /* owning process for user threads      */
     void   (*entry)(void *);
     void    *arg;
     uint64_t wake_tick;
@@ -77,6 +80,11 @@ void      mutex_lock(mutex_t *m);
 void      mutex_unlock(mutex_t *m);
 
 bool      sched_started(void);
+
+/* Counts timer interrupts that interrupted ring 3 (evidence of user-mode
+ * preemption). */
+uint64_t  thread_user_irqs(void);
+void      thread_note_user_irq(void);
 
 /* Address space attached to the calling thread. Switching is immediate and
  * safe: the kernel half of every address space is shared. */

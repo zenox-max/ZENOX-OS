@@ -17,7 +17,7 @@ Last updated: 2026-12-20
 - **M1 - C++ freestanding foundation**: complete.
 - **M2 - paging and memory protection**: complete.
 - **M3 - platform and interrupt-controller modernization**: complete.
-- **M4 - execution model**: **stages 1-4 complete** (kernel threads, preemptive scheduler, processes and address spaces, syscalls and privilege infrastructure); Stage 5 (ELF loading and user mode) awaiting authorization.
+- **M4 - execution model**: **stages 1-5 complete** (kernel threads, preemptive scheduler, processes and address spaces, syscalls and privilege infrastructure, ELF loading and ring-3 user mode); Stage 6 (final integration verification) awaiting authorization.
 
 ## M3 summary
 
@@ -66,32 +66,42 @@ Last updated: 2026-12-20
   and registration, strict user-pointer validation, and six initial calls
   (getpid, exit, write, info, yield, sleep). Documented in
   `docs/cpu-privileges.md` and `docs/syscalls.md`.
+- **Stage 5 - ELF loading and user mode** (`src/elf.c/.h`,
+  `src/arch/usermode.asm`, `src/arch/user_elf.asm`, `user/`):
+  defensive static ELF64 loading with per-segment RX/R/NX permissions, BSS
+  zeroing and rollback; an embedded libc-free user program built during the
+  kernel build; a validated IRETQ transition to ring 3 with cleared registers;
+  64-bit SYSRET return; ring-3 fault containment; process exit records; and
+  automatic address-space reclamation after the owning thread dies.
+  Documented in `docs/user-mode.md`.
 
 ## Build status
 
 - `.\build.ps1` - **passing**. Produces
-  `build/esp/EFI/BOOT/BOOTX64.EFI` (93,696 bytes, PE32+, EFI application,
-  entry `efi_entry`) and `build/zenox.iso` (8,536,064 bytes).
+  `build/esp/EFI/BOOT/BOOTX64.EFI` (115,712 bytes, PE32+, EFI application,
+  entry `efi_entry`), `build/user/hello.elf` (13,008-byte user program) and
+  `build/zenox.iso` (8,558,592 bytes).
 - Toolchain: Clang 23.1.7, NASM 3.02, lld-link 23.1.7, QEMU 11.2.0, Python 3.15.
 
 ## Test results (verified)
 
 | Configuration | Result |
 |---|---|
-| ESP, 256 MiB | **21/21 boot checks**, 23/23 self-tests |
-| ISO, 256 MiB | **21/21 boot checks**, 23/23 self-tests |
-| ESP, 2048 MiB | **21/21 boot checks**, 23/23 self-tests |
-| ESP, 5120 MiB (RAM above 4 GiB) | **21/21 boot checks**, 23/23 self-tests |
-| ESP, `-smp 2` | **21/21 boot checks**, 23/23 self-tests |
-| ESP, `-cpu max` | **21/21 boot checks**, 23/23 self-tests |
+| ESP, 256 MiB | **21/21 boot checks**, 25/25 self-tests |
+| ISO, 256 MiB | **21/21 boot checks**, 25/25 self-tests |
+| ESP, 2048 MiB | **21/21 boot checks**, 25/25 self-tests |
+| ESP, 5120 MiB (RAM above 4 GiB) | **21/21 boot checks**, 25/25 self-tests |
+| ESP, `-smp 2` | **21/21 boot checks**, 25/25 self-tests |
+| ESP, `-cpu max` | **21/21 boot checks**, 25/25 self-tests |
 
-The 23 kernel self-test suites include strings, framebuffer, PMM, heap
+The 25 kernel self-test suites include strings, framebuffer, PMM, heap
 (slab/large/aligned/free/reuse/double-free), IDT (256 gates), timer rate
 accuracy (APIC vs PIT), RTC, CPUID/TSC, COM1/i8042, paging, protection and
 fault recovery, ACPI, APIC + vector registry, SMP topology, kernel threads,
 preemptive round-robin, sleep/wake, mutex, wait queue/lost wakeup, process
 isolation, TSS + IST privilege infrastructure, system calls + user pointers,
-and the C++ runtime.
+ELF64 loader + validation, ring-3 user mode + process lifecycle, and the C++
+runtime.
 
 ## Verified limitations
 
@@ -145,6 +155,15 @@ panic path de-duplicated on serial.
 - The timer accuracy self-test compared against the TSC while the LAPIC rate
   depends on vCPU scheduling under emulation; it now compares APIC ticks to
   PIT ticks, which are affected equally.
+- User ELF segments shared a page between the RX and R segments, which the
+  loader's no-shared-page policy rejects; `user/user.ld` now page-aligns
+  segments.
+- NASM's `sysret` encodes the 32-bit compatibility form, truncating RIP to
+  ECX; the 64-bit form is emitted explicitly (REX.W).
+- `STAR[63:48]` was set to 0x18, selecting the wrong CS/SS for SYSRET; the
+  GDT layout requires 0x10.
+- The ELF rollback assertion counted only data pages, but page tables remain
+  allocated until process exit; it now verifies the mappings directly.
 
 ## Other known limitations
 
@@ -158,21 +177,26 @@ panic path de-duplicated on serial.
 - Processes are address-space containers: no user mode, fork/exec, IPC, file
   descriptors or exit status yet (see `docs/processes.md`).
 - Syscalls: no file-descriptor table, no blocking I/O, and user-pointer
-  validation assumes the address space is not concurrently modified. The
-  ring-3 SYSRET path exists but cannot execute until Stage 5. No `swapgs` or
-  per-CPU GS yet (see `docs/syscalls.md`, `docs/cpu-privileges.md`).
+  validation assumes the address space is not concurrently modified. No
+  `swapgs` or per-CPU GS yet (see `docs/syscalls.md`, `docs/cpu-privileges.md`).
+- User processes: one thread per process, no fork/exec, argv or environment,
+  no fd table, signals or parent/child model; a fixed 4-page user stack; no
+  demand paging, PIE, dynamic linking or TLS; XMM state is not cleared on
+  ring-3 entry (the kernel never uses SSE, so no kernel XMM data exists to
+  leak). See `docs/user-mode.md`.
 - The `tools/ovmf` blobs are unused and can be removed after review.
 
-## M4 remaining stages (5) - awaiting authorization
+## M4 remaining stage (6) - awaiting authorization
 
-Stages 1-4 are complete (see above). Remaining:
+Stages 1-5 are complete (see above). Remaining:
 
-- **Stage 5 - ELF64 loading and user mode**: validated loader, segment
-  permissions, user/kernel stack separation, a minimal user test program, and
-  the kernel shell kept operational until user space is verified.
-- **Stage 6 - testing**: process isolation, user/kernel protection, syscall
-  validation, ELF loading, two isolated user processes, and the full M0-M3
-  matrix.
+- **Stage 6 - final integration and verification**:
+  - prove two user processes are alive at the same time (not merely run
+    back-to-back), with interleaved execution,
+  - fuzz syscall arguments and invalid return contexts,
+  - repeat the full boot matrix and a soak run,
+  - confirm every M0-M3 regression test is green,
+  - final documentation and a release checklist.
 
 Exit criteria: two isolated user processes execute concurrently under the
 preemptive scheduler while every previous milestone test stays green.

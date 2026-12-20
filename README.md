@@ -17,16 +17,17 @@ Verified on this machine (QEMU + OVMF, q35):
 - Boots from a FAT ESP directory **and** from a generated UEFI ISO.
 - Boot integration test: **21/21 checks passed** at 256 MiB, 2048 MiB and
   5120 MiB, with SMP topology and `-cpu max` variants.
-- Kernel self-tests: **23/23 passed** (including threads, preemption, sleep,
-  mutex, wait queue, process isolation, TSS/IST, syscalls and user-pointer
-  validation, ACPI, APIC, paging and protection).
+- Kernel self-tests: **25/25 passed** (including ring-3 user processes, the
+  ELF64 loader, syscalls, process isolation, threads, preemption, ACPI, APIC,
+  paging and protection).
 - 4-level paging with W^X kernel protection, NX, and guarded kernel stacks.
 - ACPI table discovery (FADT/MADT/HPET), LAPIC + IOAPIC interrupt routing with
   a documented 8259 PIC fallback, an APIC timer tick, preemptive kernel
-  threads with sleep/wait queues/mutexes, and private process address spaces.
+  threads with sleep/wait queues/mutexes, private process address spaces, and
+  ring-3 user processes loaded from a static ELF64.
 - Interactive shell with line editing, history, tab completion and 18 commands:
   `help about clear cpu date echo logo mem memmap acpi irq cpus threads procs poweroff reboot selftest uptime`.
-- Not yet present: user mode, syscalls, storage, networking, desktop.
+- Not yet present: storage, networking, desktop.
 
 See [PROJECT_STATUS.md](PROJECT_STATUS.md) for the detailed, evidence-based
 status.
@@ -106,6 +107,7 @@ build.ps1, run.ps1   build and run entry points
 - [docs/processes.md](docs/processes.md) - process control blocks and address spaces.
 - [docs/cpu-privileges.md](docs/cpu-privileges.md) - GDT/TSS/IST and SYSCALL/SYSRET mechanics.
 - [docs/syscalls.md](docs/syscalls.md) - syscall ABI, dispatcher and user-pointer validation.
+- [docs/user-mode.md](docs/user-mode.md) - ELF loading, ring-3 transition and process lifecycle.
 - [docs/smp.md](docs/smp.md) - processor discovery and parked-AP policy.
 - [docs/cpp-freestanding-plan.md](docs/cpp-freestanding-plan.md) - decisions for the C++ foundation.
 - [docs/skills-library.md](docs/skills-library.md) - the project's OpenCode skills.

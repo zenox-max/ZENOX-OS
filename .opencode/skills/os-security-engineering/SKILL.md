@@ -65,6 +65,11 @@ security are verified rather than asserted.
   address.
 - For user-accessible mappings, U/S must be set on every page-table level, not
   just the leaf entry.
+- Ring-3 faults terminate the offending process with a recorded status; they
+  must never panic the kernel. Ring-3 entry clears GPRs, and SYSRET targets are
+  validated (RIP/RSP in the user window, RFLAGS sanitized) or refused.
+- A process address space is only destroyed after its owning thread has
+  switched away; check the active CR3 and every thread's CR3 first.
 - Fail closed on errors; never fall back to a weaker mode silently.
 - No kernel pointer leaked to user space; no user pointer dereferenced without
   validation and SMAP-aware copies.

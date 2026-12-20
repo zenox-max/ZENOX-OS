@@ -73,7 +73,9 @@ syscall_entry:
     and r11, ~0x73300
     or r11, 0x200
     mov rsp, r10
-    sysret
+    ; REX.W + SYSRET: the 64-bit return form. NASM's plain SYSRET encodes the
+    ; 32-bit compatibility form, which truncates RIP to ECX.
+    db 0x48, 0x0F, 0x07
 
 .return_kernel:
     push qword 0x10         ; SS

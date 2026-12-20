@@ -57,6 +57,7 @@ kernel                src/kernel.c      zenox_entry(), init order
 | Processes | `process.c/.h` | PCBs, private address spaces, switching, ownership and cleanup |
 | Syscalls | `syscall.c/.h`, `arch/syscall.asm` | ABI, dispatcher, SYSCALL/SYSRET entry and return |
 | User access | `uaccess.c/.h` | User pointer validation and bounded copies |
+| ELF / user mode | `elf.c/.h`, `arch/usermode.asm`, `arch/user_elf.asm`, `user/` | ELF64 validation and loading, ring-3 entry, embedded user program |
 | CPU | `cpu.c/.h`, `arch/isr.asm`, `arch/cpu.asm`, `arch/entry.asm` | Descriptor tables, stack, PIC, ISR dispatch, panic |
 | Timer | `timer.c/.h` | PIT 100 Hz tick, TSC calibration |
 | Keyboard | `keyboard.c/.h` | PS/2 scan code set 1 to ASCII, IRQ1 ring |
@@ -78,6 +79,10 @@ kernel                src/kernel.c      zenox_entry(), init order
 - The TSS and IST stacks are loaded at boot; `SYSCALL` enters through LSTAR
   and returns with `SYSRET` (user) or `IRETQ` (kernel). See
   `docs/cpu-privileges.md` and `docs/syscalls.md`.
+- Ring 3 is active for user processes: a validated static ELF64 is loaded into
+  the process address space and entered through a validated `IRETQ` frame.
+  User faults terminate the process; they never panic the kernel. See
+  `docs/user-mode.md`.
 - GDT: null, 64-bit kernel code `0x08`, kernel data `0x10`, dormant user data
   `0x18` and user code `0x20` for the future.
 - Paging: the kernel owns a 4-level address space, identity-mapped, with NX and
@@ -157,7 +162,7 @@ Details: `docs/interrupts.md`, `docs/acpi.md`, `docs/smp.md`.
 
 ## Deliberately not here yet
 
-Ring-3 user mode and user processes, storage and filesystems, networking, USB,
-SMP execution (secondary processors are parked), ACPI AML parsing, GPU
-acceleration, desktop, compatibility runtimes, AI services. These are tracked in
-`PROJECT_STATUS.md` and must not be presented as implemented.
+Storage and filesystems, networking, USB, SMP execution (secondary processors
+are parked), ACPI AML parsing, GPU acceleration, desktop, compatibility
+runtimes, AI services. These are tracked in `PROJECT_STATUS.md` and must not be
+presented as implemented.

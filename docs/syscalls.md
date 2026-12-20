@@ -80,10 +80,20 @@ user write, kernel pointer, unmapped page, window-crossing range, bad fd, and
 a full SYSCALL path writing from the user buffer. `SYS_EXIT` from a worker
 thread records its status. All boot configurations pass.
 
+## Ring 3 callers (Stage 5)
+
+User processes execute the embedded static ELF and reach the kernel with
+`SYSCALL`. The entry switches to the thread's kernel stack, and the return
+validates RIP/RSP and uses the 64-bit `SYSRET` form. `docs/user-mode.md`
+describes the transition, the selectors and the failure rules.
+
+`SYS_EXIT` from a user process records its status in the PCB and the exit
+record table and terminates the thread. A ring-3 fault is equivalent to a
+controlled termination: the kernel records `0x8000000000000000 | vector`,
+prints a diagnostic and kills the process instead of panicking.
+
 ## Known limitations
 
 - No file descriptor table (fd 1 is the console by convention).
-- No user mode yet; the ring-3 `SYSRET` path is implemented but untested until
-  Stage 5.
 - No blocking I/O, signals, restart semantics or process-wide exit status.
 - Validation assumes the address space is not concurrently modified.

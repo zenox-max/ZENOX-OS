@@ -35,6 +35,10 @@ $Nasm = Find-Tool -Name 'nasm' -EnvVar 'ZENOX_NASM' -Candidates @(
     'C:\Program Files (x86)\NASM\nasm.exe'
 )
 $Python = Find-Tool -Name 'python' -EnvVar 'ZENOX_PYTHON' -Candidates @()
+$LdLld = Find-Tool -Name 'ld.lld' -EnvVar 'ZENOX_LD_LLD' -Candidates @(
+    (Join-Path (Split-Path $Clang) 'ld.lld.exe'),
+    'C:\Program Files\LLVM\bin\ld.lld.exe'
+)
 
 $BuildDir = Join-Path $Root 'build'
 $ObjDir   = Join-Path $BuildDir 'obj'
@@ -92,6 +96,19 @@ Write-Host "Toolchain : $(& $Clang --version | Select-Object -First 1)"
 Write-Host "Linker    : $LldLink"
 Write-Host "Assembler : $(& $Nasm -v)"
 
+# Static ELF64 user program (embedded into the kernel image below).
+$UserDir = Join-Path $Root 'user'
+$UserOut = Join-Path $BuildDir 'user'
+New-Item -ItemType Directory -Force -Path $UserOut | Out-Null
+$UserObj = Join-Path $UserOut 'hello.o'
+$UserElf = Join-Path $UserOut 'hello.elf'
+& $Clang --target=x86_64-unknown-elf -ffreestanding -fno-stack-protector -mno-red-zone `
+    -mcmodel=large -O2 -nostdlib -c (Join-Path $UserDir 'hello.c') -o $UserObj
+if ($LASTEXITCODE -ne 0) { throw 'User program compile failed' }
+& $LdLld -T (Join-Path $UserDir 'user.ld') --no-dynamic-linker -o $UserElf $UserObj
+if ($LASTEXITCODE -ne 0) { throw 'User program link failed' }
+Write-Host ("User ELF  : {0} ({1:N0} bytes)" -f $UserElf, (Get-Item $UserElf).Length)
+
 $Objects = New-Object System.Collections.Generic.List[string]
 $CSources = Get-ChildItem -Path (Join-Path $Root 'src') -Filter '*.c' | Sort-Object Name
 $CxxSources = Get-ChildItem -Path (Join-Path $Root 'src') -Filter '*.cpp' | Sort-Object Name
@@ -116,12 +133,14 @@ $AsmFiles = @(
     @{ Src = 'src\arch\entry.asm';   Obj = 'entry.obj' },
     @{ Src = 'src\arch\fault.asm';   Obj = 'fault_asm.obj' },
     @{ Src = 'src\arch\thread.asm';  Obj = 'thread_asm.obj' },
-    @{ Src = 'src\arch\syscall.asm'; Obj = 'syscall_asm.obj' }
+    @{ Src = 'src\arch\syscall.asm'; Obj = 'syscall_asm.obj' },
+    @{ Src = 'src\arch\usermode.asm'; Obj = 'usermode_asm.obj' },
+    @{ Src = 'src\arch\user_elf.asm'; Obj = 'user_elf_asm.obj' }
 )
 foreach ($a in $AsmFiles) {
     $srcPath = Join-Path $Root $a.Src
     $objPath = Join-Path $ObjDir $a.Obj
-    & $Nasm -f win64 -O2 -o $objPath $srcPath
+    & $Nasm -f win64 -O2 -I $Root -o $objPath $srcPath
     if ($LASTEXITCODE -ne 0) { throw "Assembly failed: $($a.Src)" }
     $Objects.Add($objPath) | Out-Null
 }

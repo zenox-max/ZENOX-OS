@@ -8,13 +8,15 @@
 extern "C" {
 #endif
 
-#define PROCESS_MAX      8
-#define PROCESS_NAME_MAX 16
+#define PROCESS_MAX       8
+#define PROCESS_NAME_MAX  16
+#define USER_STACK_PAGES  4
 
 typedef enum {
     PROCESS_UNUSED = 0,
     PROCESS_READY,
-    PROCESS_RUNNING
+    PROCESS_RUNNING,
+    PROCESS_TERMINATED
 } process_state_t;
 
 typedef struct process {
@@ -23,7 +25,20 @@ typedef struct process {
     process_state_t state;
     uint64_t pml4;          /* private address space (kernel mappings shared) */
     uint64_t mapped_pages;  /* private data pages owned                        */
+    uint64_t entry;         /* user entry point (stage 5)                     */
+    uint64_t stack_top;     /* user stack                                     */
+    uint64_t canary_va;     /* per-process private page                       */
+    uint64_t mode;          /* user program mode argument                     */
+    uint64_t probe;         /* user program probe argument                    */
+    int64_t  exit_status;
+    uint32_t exit_valid;
 } process_t;
+
+typedef struct {
+    uint32_t pid;
+    uint32_t valid;
+    uint64_t status;
+} process_exit_record_t;
 
 void      process_init(void);
 process_t *process_create(const char *name);
@@ -32,18 +47,21 @@ process_t *process_current(void);
 const process_t *process_at(uint32_t index);
 uint32_t  process_count(void);
 
-/* Allocates a zeroed page and maps it at va (must be inside the user window)
- * with PTE_USER plus the given flags. */
 bool process_map_page(process_t *p, uint64_t va, uint64_t flags);
-
-/* Makes p the address space of the calling thread. */
 bool process_enter(process_t *p);
-
-/* Destroys the address space and releases every owned page. The caller must
- * not be running inside it (it switches to the kernel space automatically). */
 bool process_exit(process_t *p);
-
+void process_reap(process_t *p);
+void process_destroy(process_t *p);
 void process_stats(uint64_t *created, uint64_t *exited, uint64_t *switches);
+
+/* Loads the ELF into a fresh process, maps a user stack and a per-process
+ * canary page, then starts a thread that enters ring 3. */
+bool process_spawn_user(const char *name, const void *elf, size_t size,
+                        uint64_t mode, uint64_t probe, uint64_t *canary_out);
+
+void process_record_exit(process_t *p, uint64_t status);
+uint32_t process_exit_record_count(void);
+const process_exit_record_t *process_exit_record(uint32_t index);
 
 #ifdef __cplusplus
 }

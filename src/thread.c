@@ -2,6 +2,7 @@
 #include "io.h"
 #include "irq.h"
 #include "cpu.h"
+#include "process.h"
 #include "memory.h"
 #include "paging.h"
 #include "fault.h"
@@ -34,6 +35,7 @@ static uint32_t g_slice;
 static bool g_sched_started;
 static bool g_need_resched;
 static uint64_t g_active_cr3;
+static uint64_t g_user_irqs;
 
 static void sched_post_irq(void);
 
@@ -252,6 +254,9 @@ void thread_reap(void)
         if (t->state != THREAD_DEAD || t == g_current) {
             continue;
         }
+        process_t *proc = (process_t *)t->process;
+        t->process = NULL;
+        t->cr3 = 0;
         if (t->owned_stack && t->stack_base != 0) {
             fault_unregister_guard(t->stack_base);
             /* Restore the identity mapping of the guard page before returning
@@ -260,8 +265,21 @@ void thread_reap(void)
             pmm_free_pages(t->stack_base, 1 + THREAD_STACK_PAGES);
         }
         memset(t, 0, sizeof(*t));
+        if (proc) {
+            process_reap(proc);
+        }
     }
     irq_restore(flags);
+}
+
+uint64_t thread_user_irqs(void)
+{
+    return g_user_irqs;
+}
+
+void thread_note_user_irq(void)
+{
+    g_user_irqs++;
 }
 
 /* ================================================================== */

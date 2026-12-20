@@ -20,11 +20,14 @@ execution model without breaking interrupts or memory safety.
 - Processes (`src/process.c`): PCBs, private 4-level address spaces with a
   shared kernel half and a 1 TiB user window at 64 TiB, per-thread CR3,
   creation/termination with full page ownership and cleanup.
+- Ring 3 (M4 stage 5): static ELF64 loading, a validated IRETQ transition,
+  user processes with their own stacks, ring-3 faults contained as process
+  termination, and automatic reaping after the owning thread dies.
 - PMM and heap critical sections disable interrupts, so preemption cannot
   corrupt allocator state.
-- Verified: 21/21 boot checks and 21/21 self-tests across ESP, ISO, 2 GiB,
-  5 GiB, `-smp 2` and `-cpu max`. Details in `docs/scheduler.md` and
-  `docs/processes.md`.
+- Verified: 21/21 boot checks and 25/25 self-tests across ESP, ISO, 2 GiB,
+  5 GiB, `-smp 2` and `-cpu max`. Details in `docs/scheduler.md`,
+  `docs/processes.md` and `docs/user-mode.md`.
 
 ## Engineering responsibilities
 

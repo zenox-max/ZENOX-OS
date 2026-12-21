@@ -9,6 +9,19 @@ The display stack starts with a UEFI GOP framebuffer and must evolve into a
 composited desktop without ever blocking the kernel or wasting CPU on idle
 repaints.
 
+## Current implementation (M7.1.1, verified)
+
+- `src/fb.c/.h` is the framebuffer manager: a `fb_t` context (base, size,
+  width, height, pitch in bytes, bpp, format, masks/shifts), 64-bit validated
+  geometry, and bounds-checked pixel and rectangle access.
+- Formats are named by memory byte order: RGB = R,G,B,X; BGR = B,G,R,X; MASK =
+  channel positions from validated masks. The old RGB/BGR inversion is fixed
+  and the boot harness asserts the screenshot's background color.
+- `src/gfx.c` draws through `fb_t`; `console.c` is unchanged.
+- Tests: the `framebuffer manager + formats` kernel suite uses a RAM-backed
+  buffer with sentinels; never test against the live framebuffer.
+- Details: `docs/graphics.md`.
+
 ## Engineering responsibilities
 
 - Consume the GOP framebuffer correctly: base, size, width, height, stride and

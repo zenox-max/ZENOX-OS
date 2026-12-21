@@ -45,7 +45,7 @@ kernel                src/kernel.c      zenox_entry(), init order
 | Boot | `boot.c`, `efi.h`, `bootinfo.h` | GOP mode selection, memory map, RSDP, handoff |
 | Kernel core | `kernel.c`, `kernel.h`, `version.h` | Entry point, init order, identity |
 | Console | `console.c/.h`, `font8x16.c/.h` | Text output, ANSI-free terminal, formatting, bars |
-| Graphics | `gfx.c/.h` | Fill, glyph and text drawing, scrolling, color packing |
+| Graphics | `fb.c/.h`, `gfx.c/.h` | Framebuffer manager (pitch, formats, bounds) and drawing primitives |
 | Memory | `memory.c/.h` | Physical pages, kernel heap, statistics |
 | Paging | `paging.c/.h` | 4-level page tables, mapping, protection, W^X |
 | Faults | `fault.c/.h`, `arch/fault.asm` | Recoverable fault probes used by tests |

@@ -324,6 +324,23 @@ Last updated: 2026-12-20
 - Assessment: ready for the next development milestone in QEMU/OVMF, not
   production or hardware-ready.
 
+## M7.1.1 summary
+
+- **Framebuffer manager** (`src/fb.c/.h`): `fb_t` context for the firmware GOP
+  framebuffer or a RAM-backed buffer, 64-bit overflow-checked geometry
+  validation (base, dimensions, bpp, pitch >= width*4, size >= pitch*height),
+  validated channel masks, and bounds-checked pixel/rect access.
+- **Pixel-format correction**: RGB and BGR packing were inverted in the old
+  `gfx.c`; colors are now byte-exact per the GOP memory order. The captured
+  QEMU screenshot confirms the background is now `0A 0F 1C` (previously
+  `1C 0F 0A`).
+- `gfx.c` renders through `fb_t` with its public interface unchanged;
+  `console.c`, `kernel.c`, `boot.c` and `paging.c` were not modified.
+- **Tests**: new `framebuffer manager + formats` suite (RAM-backed with
+  sentinels, RGB/BGR/mask byte order, non-standard pitch, clipping, invalid
+  configurations) plus a screenshot color check in the boot harness.
+- Documented in `docs/graphics.md`.
+
 ## Build status
 
 - `.\build.ps1` - **passing**. Produces
@@ -336,14 +353,14 @@ Last updated: 2026-12-20
 
 | Configuration | Result |
 |---|---|
-| ESP, 256 MiB | **46/46 boot checks**, 49/49 self-tests |
-| ISO, 256 MiB | **46/46 boot checks**, 49/49 self-tests |
-| ESP, 2048 MiB | **46/46 boot checks**, 49/49 self-tests |
-| ESP, 5120 MiB (RAM above 4 GiB) | **46/46 boot checks**, 49/49 self-tests |
-| ESP, `-smp 2` | **46/46 boot checks**, 49/49 self-tests |
-| ESP, `-cpu max` | **46/46 boot checks**, 49/49 self-tests |
+| ESP, 256 MiB | **47/47 boot checks**, 50/50 self-tests |
+| ISO, 256 MiB | **47/47 boot checks**, 50/50 self-tests |
+| ESP, 2048 MiB | **47/47 boot checks**, 50/50 self-tests |
+| ESP, 5120 MiB (RAM above 4 GiB) | **47/47 boot checks**, 50/50 self-tests |
+| ESP, `-smp 2` | **47/47 boot checks**, 50/50 self-tests |
+| ESP, `-cpu max` | **47/47 boot checks**, 50/50 self-tests |
 
-The 49 kernel self-test suites include strings, framebuffer, PMM, heap
+The 50 kernel self-test suites include strings, framebuffer, PMM, heap
 (slab/large/aligned/free/reuse/double-free), IDT (256 gates), timer rate
 accuracy (APIC vs PIT), RTC, CPUID/TSC, COM1/i8042, paging, protection and
 fault recovery, ACPI, APIC + vector registry, SMP topology, kernel threads,
@@ -355,7 +372,7 @@ lifecycle stress, concurrency soak, block storage + virtio-blk, partition tables
 file descriptors + file syscalls, file lifecycle + ENOSPC + fd limits, block flush +
 write ordering, directories (mkdir + extension), unlink + rmdir, rename (file + directory), arbitrary truncation, long file names (write path),
 filesystem integrity checker, VFS hardening, filesystem stress + integrity,
-ELF execution from VFS, process lifecycle + wait, arguments + environment, user-space runtime, pipes + IPC, and the C++ runtime.
+ELF execution from VFS, process lifecycle + wait, arguments + environment, user-space runtime, pipes + IPC, framebuffer manager + formats, and the C++ runtime.
 
 ## Verified limitations
 

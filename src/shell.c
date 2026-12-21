@@ -15,6 +15,7 @@
 #include "block.h"
 #include "virtio_blk.h"
 #include "pci.h"
+#include "fb.h"
 #include "partition.h"
 #include "vfs.h"
 #include "rootfs.h"
@@ -5025,6 +5026,142 @@ static void test_pipe(void)
     }
     test_report(fails == 0, "pipes + IPC", detail);
 }
+#define FB_TEST_W 8
+#define FB_TEST_H 4
+#define FB_TEST_AREA (FB_TEST_W * FB_TEST_H * 4)
+#define FB_SENTINEL 0xA5
+
+static uint8_t g_fb_ram[FB_TEST_AREA + 128];
+
+static bool fb_bytes_are(const fb_t *fb, int x, int y, const uint8_t expect[4])
+{
+    uint32_t v = 0;
+    if (!fb_get_pixel(fb, x, y, &v)) {
+        return false;
+    }
+    uint8_t got[4];
+    memcpy(got, &v, 4);
+    return memcmp(got, expect, 4) == 0;
+}
+
+static void test_fb(void)
+{
+    unsigned fails = 0;
+    fb_t fb;
+    uint8_t *ram = g_fb_ram + 64;
+    const uint64_t size = FB_TEST_AREA;
+
+    memset(g_fb_ram, FB_SENTINEL, sizeof(g_fb_ram));
+
+    /* --- invalid configurations --- */
+    if (fb_init_ram(&fb, NULL, size, FB_TEST_W, FB_TEST_H, FB_TEST_W * 4, FB_FORMAT_RGB, 0, 0, 0)) fails |= 1u << 0;
+    if (fb_init_ram(&fb, ram, size, 0, FB_TEST_H, 0, FB_FORMAT_RGB, 0, 0, 0)) fails |= 1u << 0;
+    if (fb_init_ram(&fb, ram, size, FB_TEST_W, 0, FB_TEST_W * 4, FB_FORMAT_RGB, 0, 0, 0)) fails |= 1u << 0;
+    if (fb_init_ram(&fb, ram, size, FB_TEST_W, FB_TEST_H, FB_TEST_W * 4 - 4, FB_FORMAT_RGB, 0, 0, 0)) fails |= 1u << 0;
+    if (fb_init_ram(&fb, ram, size - 4, FB_TEST_W, FB_TEST_H, FB_TEST_W * 4, FB_FORMAT_RGB, 0, 0, 0)) fails |= 1u << 0;
+    if (fb_init_ram(&fb, ram, size, FB_TEST_W, FB_TEST_H, FB_TEST_W * 4, (fb_format_t)9, 0, 0, 0)) fails |= 1u << 0;
+    /* absurd geometry is rejected through the 64-bit checks */
+    if (fb_init_ram(&fb, ram, ~0ull, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFCu, FB_FORMAT_RGB, 0, 0, 0)) fails |= 1u << 1;
+    if (fb_init_ram(&fb, ram, 4096, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFCu, FB_FORMAT_RGB, 0, 0, 0)) fails |= 1u << 1;
+    /* channel masks are validated */
+    if (fb_init_ram(&fb, ram, size, 8, 4, 32, FB_FORMAT_MASK, 0, 0xFF00, 0xFF)) fails |= 1u << 2;
+    if (fb_init_ram(&fb, ram, size, 8, 4, 32, FB_FORMAT_MASK, 0xFFFF, 0xFF00, 0xFF)) fails |= 1u << 2;
+    if (fb_init_ram(&fb, ram, size, 8, 4, 32, FB_FORMAT_MASK, 0x1010, 0xFF00, 0xFF)) fails |= 1u << 2;
+
+    /* --- RGB: memory order R, G, B, X --- */
+    static const struct { uint32_t rgb; uint8_t bytes[4]; } rgb_cases[] = {
+        { 0x000000, { 0x00, 0x00, 0x00, 0x00 } },
+        { 0xFFFFFF, { 0xFF, 0xFF, 0xFF, 0x00 } },
+        { 0xFF0000, { 0xFF, 0x00, 0x00, 0x00 } },
+        { 0x00FF00, { 0x00, 0xFF, 0x00, 0x00 } },
+        { 0x0000FF, { 0x00, 0x00, 0xFF, 0x00 } },
+        { 0x123456, { 0x12, 0x34, 0x56, 0x00 } },
+    };
+    if (!fb_init_ram(&fb, ram, size, FB_TEST_W, FB_TEST_H, FB_TEST_W * 4, FB_FORMAT_RGB, 0, 0, 0)) fails |= 1u << 3;
+    for (uint32_t i = 0; i < sizeof(rgb_cases) / sizeof(rgb_cases[0]); i++) {
+        memset(ram, 0, size);
+        if (!fb_put_pixel(&fb, 1, 1, rgb_cases[i].rgb) || !fb_bytes_are(&fb, 1, 1, rgb_cases[i].bytes)) {
+            fails |= 1u << 3;
+        }
+    }
+
+    /* --- BGR: memory order B, G, R, X --- */
+    static const struct { uint32_t rgb; uint8_t bytes[4]; } bgr_cases[] = {
+        { 0x000000, { 0x00, 0x00, 0x00, 0x00 } },
+        { 0xFFFFFF, { 0xFF, 0xFF, 0xFF, 0x00 } },
+        { 0xFF0000, { 0x00, 0x00, 0xFF, 0x00 } },
+        { 0x00FF00, { 0x00, 0xFF, 0x00, 0x00 } },
+        { 0x0000FF, { 0xFF, 0x00, 0x00, 0x00 } },
+        { 0x123456, { 0x56, 0x34, 0x12, 0x00 } },
+    };
+    if (!fb_init_ram(&fb, ram, size, FB_TEST_W, FB_TEST_H, FB_TEST_W * 4, FB_FORMAT_BGR, 0, 0, 0)) fails |= 1u << 4;
+    for (uint32_t i = 0; i < sizeof(bgr_cases) / sizeof(bgr_cases[0]); i++) {
+        memset(ram, 0, size);
+        if (!fb_put_pixel(&fb, 1, 1, bgr_cases[i].rgb) || !fb_bytes_are(&fb, 1, 1, bgr_cases[i].bytes)) {
+            fails |= 1u << 4;
+        }
+    }
+
+    /* --- bitmask (value layout R=00FF0000 G=0000FF00 B=000000FF) --- */
+    static const struct { uint32_t rgb; uint8_t bytes[4]; } mask_cases[] = {
+        { 0xFFFFFF, { 0xFF, 0xFF, 0xFF, 0x00 } },
+        { 0xFF0000, { 0x00, 0x00, 0xFF, 0x00 } },
+        { 0x00FF00, { 0x00, 0xFF, 0x00, 0x00 } },
+        { 0x0000FF, { 0xFF, 0x00, 0x00, 0x00 } },
+        { 0x123456, { 0x56, 0x34, 0x12, 0x00 } },
+    };
+    if (!fb_init_ram(&fb, ram, size, FB_TEST_W, FB_TEST_H, FB_TEST_W * 4, FB_FORMAT_MASK,
+                     0x00FF0000, 0x0000FF00, 0x000000FF)) fails |= 1u << 5;
+    for (uint32_t i = 0; i < sizeof(mask_cases) / sizeof(mask_cases[0]); i++) {
+        memset(ram, 0, size);
+        if (!fb_put_pixel(&fb, 2, 0, mask_cases[i].rgb) || !fb_bytes_are(&fb, 2, 0, mask_cases[i].bytes)) {
+            fails |= 1u << 5;
+        }
+    }
+
+    /* --- nonstandard pitch (width 3, pitch 32) --- */
+    memset(ram, 0, size);
+    if (!fb_init_ram(&fb, ram, size, 3, FB_TEST_H, 32, FB_FORMAT_RGB, 0, 0, 0)) fails |= 1u << 6;
+    if (fb_offset(&fb, 2, 1) != 1u * 32u + 2u * 4u) fails |= 1u << 6;
+    if (!fb_put_pixel(&fb, 2, 1, 0xFF0000)) fails |= 1u << 6;
+    if (ram[40] != 0xFF || ram[41] != 0 || ram[42] != 0 || ram[36] != 0 || ram[44] != 0) fails |= 1u << 6;
+
+    /* --- out of bounds and clipping --- */
+    if (fb_put_pixel(&fb, -1, 0, 0xFFFFFF) || fb_put_pixel(&fb, 3, 0, 0xFFFFFF) ||
+        fb_put_pixel(&fb, 0, FB_TEST_H, 0xFFFFFF) || fb_put_pixel(&fb, 0, -1, 0xFFFFFF)) fails |= 1u << 7;
+    if (fb_offset(&fb, 3, 0) != ~0ull || fb_offset(&fb, 0, FB_TEST_H) != ~0ull) fails |= 1u << 7;
+    if (!fb_fill_rect(&fb, -2, -2, 4, 4, 0x00FF00)) fails |= 1u << 7; /* clipped to 2x2 */
+    if (ram[0] != 0 || ram[1] != 0xFF) fails |= 1u << 7;
+    if (ram[2 * 32 + 2 * 4 + 1] == 0xFF) fails |= 1u << 7; /* x=2 untouched by the clipped rect */
+    (void)fb_fill_rect(&fb, 0, 0, 100000, 100000, 0x0000FF); /* fully clipped, no OOB write */
+
+    /* --- sentinel isolation: nothing outside the buffer was written --- */
+    for (uint32_t i = 0; i < 64; i++) {
+        if (g_fb_ram[i] != FB_SENTINEL || g_fb_ram[64 + size + i] != FB_SENTINEL) {
+            fails |= 1u << 8;
+            break;
+        }
+    }
+
+    /* --- the live framebuffer was never touched --- */
+    const zx_framebuffer_t *live = gfx_info();
+    if (live != NULL && live->valid && live->base != 0) {
+        const uintptr_t lb = (uintptr_t)live->base;
+        const uintptr_t le = lb + (uintptr_t)live->size;
+        const uintptr_t tb = (uintptr_t)g_fb_ram;
+        const uintptr_t te = tb + sizeof(g_fb_ram);
+        if (!(te <= lb || tb >= le)) fails |= 1u << 9; /* test buffer must not overlap the display */
+    }
+
+    char detail[180];
+    if (fails == 0) {
+        ksnprintf(detail, sizeof(detail),
+                  "RGB/BGR/mask byte order, black/white/R/G/B/mixed, pitch != width, OOB + clipping, sentinels intact, RAM-backed only");
+    } else {
+        ksnprintf(detail, sizeof(detail), "failure bitmask 0x%x", fails);
+    }
+    test_report(fails == 0, "framebuffer manager + formats", detail);
+}
 static int cmd_selftest(int argc, char **argv)
 {
     (void)argc;
@@ -5067,6 +5204,7 @@ static int cmd_selftest(int argc, char **argv)
     test_stress();
     test_soak();
     test_storage();
+    test_fb();
     test_partition();
     test_fs();
     test_file_io();

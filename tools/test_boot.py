@@ -156,7 +156,7 @@ class QemuMonitor:
                 pass
 
 
-def ppm_to_png(ppm_path, png_path):
+def parse_ppm(ppm_path):
     data = open(ppm_path, "rb").read()
     if not data.startswith(b"P6"):
         raise ValueError("not a binary PPM (P6) file")
@@ -164,24 +164,42 @@ def ppm_to_png(ppm_path, png_path):
     pos = 2
     n = len(data)
     while len(tokens) < 3:
-        while pos < n and data[pos : pos + 1].isspace():
+        while pos < n and data[pos:pos + 1].isspace():
             pos += 1
-        if data[pos : pos + 1] == b"#":
-            while pos < n and data[pos : pos + 1] != b"\n":
+        if data[pos:pos + 1] == b"#":
+            while pos < n and data[pos:pos + 1] != b"\n":
                 pos += 1
             continue
-        start = pos
-        while pos < n and not data[pos : pos + 1].isspace():
+        begin = pos
+        while pos < n and not data[pos:pos + 1].isspace():
             pos += 1
-        tokens.append(int(data[start:pos]))
-    pos += 1  # single whitespace byte before the raster
+        tokens.append(int(data[begin:pos]))
+    pos += 1
     width, height, maxval = tokens
     if maxval != 255:
         raise ValueError("unsupported maxval %d" % maxval)
-    rgb = data[pos : pos + width * height * 3]
+    rgb = data[pos:pos + width * height * 3]
     if len(rgb) != width * height * 3:
         raise ValueError("truncated PPM raster")
+    return width, height, rgb
 
+
+def ppm_color_counts(ppm_path, color, other):
+    width, height, rgb = parse_ppm(ppm_path)
+    target = bytes(color)
+    alt = bytes(other)
+    a = b = 0
+    for i in range(0, len(rgb), 3):
+        px = rgb[i:i + 3]
+        if px == target:
+            a += 1
+        elif px == alt:
+            b += 1
+    return a, b, width * height
+
+
+def ppm_to_png(ppm_path, png_path):
+    width, height, rgb = parse_ppm(ppm_path)
     stride = width * 3
     raw = bytearray()
     for y in range(height):
@@ -492,6 +510,10 @@ def main():
         if os.path.isfile(ppm_path):
             w, h = ppm_to_png(ppm_path, png_path)
             check("framebuffer screenshot captured", w >= 1024 and h >= 700, "%dx%d -> build/screen.png" % (w, h))
+            good, swapped, total = ppm_color_counts(ppm_path, (0x0A, 0x0F, 0x1C), (0x1C, 0x0F, 0x0A))
+            check("framebuffer colors correct (background RGB)",
+                  good > swapped and good > total // 2,
+                  "%d correct vs %d swapped pixels" % (good, swapped))
         else:
             check("framebuffer screenshot captured", False, "screen.ppm was not written")
 

@@ -599,6 +599,56 @@ Findings and the proposed architecture are in `docs/compositor-architecture.md`.
 - Documented in `docs/shared-memory-display.md`; the compositor architecture
   document marks these kernel mechanisms as implemented.
 
+## M7.3.2 summary
+
+- **First user-space compositor** (`/COMPOSITOR.ELF`, `user/compositor.c`):
+  runs in ring 3, owns the display capability, serves one client over a pipe
+  pair, maps the client's shared surface, validates and merges damage and
+  forwards bounded `SYS_DISPLAY` presentations. No per-pixel work happens in
+  the compositor (opaque pass-through for one surface).
+- **Protocol** (`user/comp.h`, `docs/compositor-protocol.md`): versioned fixed
+  136-byte messages (HELLO/WELCOME/CREATE/CREATED/COMMIT/RELEASE/DESTROY/
+  DESTROYED/ERROR/SHUTDOWN), double-buffered surface with release acks, 1..4
+  validated damage rectangles merged and bounded.
+- **Client** (`/SURFTEST.ELF`, `user/surftest.c`): creates the shared surface,
+  spawns the compositor, commits a full frame then a damage-limited update,
+  verifies it cannot acquire the owned display, exercises invalid damage and
+  destroys the surface cleanly (`abort` mode for crash recovery).
+- **Tests**: harness-driven integration - the screenshot shows the client's
+  shared-memory pixels on screen (base 0x60, damaged square 0xA0), the client
+  completes, a second compositor starts cleanly, and a crashed client is
+  followed by a successful run.
+- **Measurements**: kernel unchanged at 294,400 bytes; ISO unchanged at
+  659,456 bytes (the new programs live on the test disk, not the ISO);
+  compositor and client 27,488 bytes each; surface 336,000 bytes (83 pages)
+  per run; no new kernel code or dependency.
+- Documented in `docs/compositor-protocol.md`.
+
+## M7.3.2 summary
+
+- **First user-space compositor** (`/COMPOSITOR.ELF`, `user/compositor.c`):
+  runs in ring 3, owns the display capability, serves one client over a pipe
+  pair, maps the client's shared surface, validates and merges damage and
+  forwards bounded `SYS_DISPLAY` presentations. No per-pixel work happens in
+  the compositor (opaque pass-through for one surface).
+- **Protocol** (`user/comp.h`, `docs/compositor-protocol.md`): versioned fixed
+  136-byte messages (HELLO/WELCOME/CREATE/CREATED/COMMIT/RELEASE/DESTROY/
+  DESTROYED/ERROR/SHUTDOWN), double-buffered surface with release acks, 1..4
+  validated damage rectangles merged and bounded.
+- **Client** (`/SURFTEST.ELF`, `user/surftest.c`): creates the shared surface,
+  spawns the compositor, commits a full frame then a damage-limited update,
+  verifies it cannot acquire the owned display, exercises invalid damage and
+  destroys the surface cleanly (`abort` mode for crash recovery).
+- **Tests**: harness-driven integration - the screenshot shows the client's
+  shared-memory pixels on screen (base 0x60, damaged square 0xA0), the client
+  completes, a second compositor starts cleanly, and a crashed client is
+  followed by a successful run.
+- **Measurements**: kernel unchanged at 294,400 bytes; ISO unchanged at
+  659,456 bytes (the new programs live on the test disk, not the ISO);
+  compositor and client 27,488 bytes each; surface 336,000 bytes (83 pages)
+  per run; no new kernel code or dependency.
+- Documented in `docs/compositor-protocol.md`.
+
 ## Build status
 
 - `.\build.ps1` - **passing**. Produces

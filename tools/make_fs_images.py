@@ -193,6 +193,15 @@ class FatImage:
             else:
                 c = cluster
                 pos = 0
+                # extend the directory chain when its content outgrows it
+                need = max(1, (len(data) + self.cluster_bytes - 1) // self.cluster_bytes)
+                have = 1
+                while self.fat[c] < 0x0FFFFFF0:
+                    c = self.fat[c]
+                    have += 1
+                if have < need:
+                    self.fat[c] = self.alloc(need - have)
+                c = cluster
                 while pos < len(data):
                     off = (self.data_start + (c - 2) * self.spc) * SECTOR
                     chunk = min(self.cluster_bytes, len(data) - pos)
@@ -536,7 +545,7 @@ def build_all(build_dir, force=False):
         f.add_file("/BIG.BIN", bytes(((i * 7 + 3) & 0xFF) for i in range(5000)))
         # Executables for the VFS-loading tests (built before fixtures are made).
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        for exe in ("hello.elf", "init.elf", "args.elf", "libtest.elf", "shell.elf", "cat.elf", "inptest.elf", "shmtest.elf"):
+        for exe in ("hello.elf", "init.elf", "args.elf", "libtest.elf", "shell.elf", "cat.elf", "inptest.elf", "shmtest.elf", "compositor.elf", "surftest.elf"):
             exe_path = os.path.join(root, "build", "user", exe)
             if os.path.exists(exe_path):
                 with open(exe_path, "rb") as fh:

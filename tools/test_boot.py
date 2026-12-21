@@ -198,6 +198,14 @@ def ppm_color_counts(ppm_path, color, other):
     return a, b, width * height
 
 
+def ppm_pixel(ppm_path, x, y):
+    width, height, rgb = parse_ppm(ppm_path)
+    if x < 0 or y < 0 or x >= width or y >= height:
+        return None
+    o = (y * width + x) * 3
+    return tuple(rgb[o:o + 3])
+
+
 def white_centroid(ppm_path):
     """Centroid of exactly-white pixels: the pointer sprite is the only pure
     white element on the ZenoxOS screen."""
@@ -409,6 +417,44 @@ def main():
             ser.wait_for("PS_DONE", mark=mark, timeout=20)
             ps_text = ser.since(mark)
             check("no pipeline children left behind", "child" not in ps_text)
+
+            # ---- user-space compositor with one application surface ----
+            compmon = QemuMonitor(args.monitor_port)
+            try:
+                surf_ppm = os.path.join(BUILD, "surf.ppm")
+
+                mark = ser.mark()
+                ser.send(b"SURFTEST.ELF\n")
+                out = ser.wait_for("surftest: presented buffer 1 damage", mark=mark, timeout=120)
+                cm = re.search(r"created surface (\d+) at (\d+),(\d+)", out)
+                compmon.command("screendump " + surf_ppm.replace("\\", "/"))
+                if cm and os.path.isfile(surf_ppm):
+                    wx, wy = int(cm.group(2)), int(cm.group(3))
+                    base_px = ppm_pixel(surf_ppm, wx + 10, wy + 10)
+                    dmg_px = ppm_pixel(surf_ppm, wx + 110, wy + 70)
+                    check("compositor surface rendered",
+                          base_px == (0x60, 0x60, 0x60) and dmg_px == (0xA0, 0xA0, 0xA0),
+                          "base=%r damage=%r" % (base_px, dmg_px))
+                else:
+                    check("compositor surface rendered", False, "no surface position or screenshot")
+                ser.wait_for("surftest: all checks passed", mark=mark, timeout=120)
+                check("compositor client completed", True)
+
+                mark = ser.mark()
+                ser.send(b"SURFTEST.ELF\n")
+                ser.wait_for("surftest: all checks passed", mark=mark, timeout=120)
+                check("compositor restarted cleanly", True)
+
+                mark = ser.mark()
+                ser.send(b"SURFTEST.ELF abort\n")
+                ser.wait_for("surftest: aborting", mark=mark, timeout=120)
+
+                mark = ser.mark()
+                ser.send(b"SURFTEST.ELF\n")
+                ser.wait_for("surftest: all checks passed", mark=mark, timeout=120)
+                check("compositor recovered after client crash", True)
+            finally:
+                compmon.close()
 
             # ---- pointer + input integration through the QEMU monitor ----
             inmon = QemuMonitor(args.monitor_port)

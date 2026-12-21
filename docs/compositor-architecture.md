@@ -4,7 +4,8 @@ Status: M7.3.0 audit, updated by M7.3.1. The kernel mechanisms proposed in
 section 4.9 - shared memory (`SYS_SHM = 23`) and display output
 (`SYS_DISPLAY = 24`) - are now **implemented and tested** (see
 `docs/shared-memory-display.md`). The compositor, window manager and protocols
-remain **proposed**.
+remain **proposed**, except that the first single-surface compositor and its
+protocol now exist (M7.3.2): see `docs/compositor-protocol.md`.
 
 ## 1. Purpose
 

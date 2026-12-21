@@ -38,6 +38,30 @@ typedef signed int zx_i32;
 #define ZX_SYS_PROCLIST  19
 #define ZX_SYS_PIPE      20
 #define ZX_SYS_DUP2      21
+#define ZX_SYS_INPUT     22
+
+/* Unified input events (layout identical to the kernel's input_event_t). */
+#define ZX_INPUT_KEY     1u
+#define ZX_INPUT_POINTER 2u
+#define ZX_INPUT_BUTTON  3u
+
+#define ZX_BTN_LEFT   1u
+#define ZX_BTN_RIGHT  2u
+#define ZX_BTN_MIDDLE 4u
+
+typedef struct {
+    zx_u32 type;
+    zx_u32 code;
+    zx_i32 value;
+    zx_i32 x;
+    zx_i32 y;
+    zx_i32 dx;
+    zx_i32 dy;
+    zx_u32 buttons;
+    zx_u32 ticks;
+} zx_input_event_t;
+
+_Static_assert(sizeof(zx_input_event_t) == 36, "input event ABI");
 
 #define ZX_EPERM      1
 #define ZX_ENOENT     2
@@ -135,3 +159,4 @@ long zx_pipe(int fds[2]);
 long zx_dup2(int oldfd, int newfd);
 long zx_proclist(zx_procinfo_t *buf, zx_u64 max);
 long zx_info(zx_u64 field);
+long zx_input_read(zx_input_event_t *buf, zx_u64 max);

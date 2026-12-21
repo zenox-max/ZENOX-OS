@@ -82,6 +82,8 @@ uint64_t fb_offset(const fb_t *fb, int x, int y);
 
 bool fb_put_pixel(fb_t *fb, int x, int y, uint32_t rgb);
 bool fb_get_pixel(const fb_t *fb, int x, int y, uint32_t *rgb_out);
+/* Writes an already-encoded pixel value (save/restore paths). */
+bool fb_write_raw(fb_t *fb, int x, int y, uint32_t pixel);
 bool fb_fill_rect(fb_t *fb, int x, int y, int w, int h, uint32_t rgb);
 
 /* Damage tracking. Disabled by default; enabling on a context makes every

@@ -122,6 +122,7 @@ prints a diagnostic and kills the process instead of panicking.
 | 19 | `proclist` | zx_procinfo_t *, max | entry count |
 | 20 | `pipe` | int fds[2] | 0 |
 | 21 | `dup2` | oldfd, newfd | newfd |
+| 22 | `input` | zx_input_event_t *, max | event count (0 = empty) |
 
 `SYS_WRITE` (2) serves fd 1 (console) and open file descriptors.
 

@@ -18,6 +18,8 @@
 #include "block.h"
 #include "virtio_blk.h"
 #include "pipe.h"
+#include "input.h"
+#include "mouse.h"
 #include "vfs.h"
 #include "fat.h"
 #include "syscall.h"
@@ -181,11 +183,19 @@ void kernel_main(const boot_info_t *info)
 
     timer_init();
     keyboard_init();
+    input_init(); /* ring, pointer overlay and worker before any producer */
     serial_enable_irq();
     irq_attach_isa(1, "ps2-keyboard", keyboard_on_irq);
     irq_attach_isa(4, "com1", serial_on_irq);
     irq_unmask_isa(1);
     irq_unmask_isa(4);
+    if (mouse_init()) {
+        irq_attach_isa(12, "ps2-mouse", mouse_on_irq);
+        irq_unmask_isa(12);
+        boot_ok("PS/2 mouse (IRQ12) online - pointer active");
+    } else {
+        boot_ok("PS/2 mouse unavailable - keyboard and serial input only");
+    }
 
     uint32_t disks = virtio_blk_init();
     if (disks > 0) {

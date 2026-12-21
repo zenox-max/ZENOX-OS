@@ -113,7 +113,7 @@ foreach ($rt in 'crt', 'syscall', 'string', 'malloc', 'stdlib', 'printf') {
     if ($LASTEXITCODE -ne 0) { throw "User runtime compile failed: $rt" }
     $RuntimeObjs += $rtObj
 }
-foreach ($prog in 'hello', 'init', 'args', 'libtest', 'shell', 'cat') {
+foreach ($prog in 'hello', 'init', 'args', 'libtest', 'shell', 'cat', 'inptest') {
     $UserObj = Join-Path $UserOut ($prog + '.o')
     $UserElf = Join-Path $UserOut ($prog + '.elf')
     & $Clang --target=x86_64-unknown-elf -ffreestanding -fno-stack-protector -mno-red-zone `

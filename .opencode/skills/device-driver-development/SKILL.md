@@ -26,6 +26,17 @@ honest about what hardware it actually supports.
 - Verified 22/22 boot checks and 36/36 self-tests across the six-configuration
   matrix. Details: `docs/storage-architecture.md`, `docs/virtio-blk.md`.
 
+## Current implementation (M7.2.2: PS/2 mouse)
+
+- `mouse.c` owns the i8042 auxiliary port: bounded controller waits (TSC
+  deadline), configuration-byte update (IRQ12 on, AUX clock on, keyboard IRQ1
+  and translation kept), `0xF6`/`0xF4` with ACK/resend handling.
+- A byte has exactly one owner: the keyboard handler leaves AUX bytes for
+  IRQ12, the mouse handler leaves keyboard bytes for IRQ1.
+- Packet decoding is a pure, unit-tested state machine; overflow and sign
+  bits are handled, malformed packets resynchronize.
+- Failure is never fatal: the mouse disables itself and boot continues.
+
 ## Engineering responsibilities
 
 - Enumerate devices: PCI/PCIe configuration space, ACPI-described platform

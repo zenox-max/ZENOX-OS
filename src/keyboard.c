@@ -1,6 +1,8 @@
 #include "keyboard.h"
 #include "io.h"
 #include "keys.h"
+#include "input.h"
+#include "string.h"
 #include <stdbool.h>
 
 #define KBD_DATA   0x60
@@ -12,6 +14,13 @@ static volatile uint32_t g_kq_head;
 static volatile uint32_t g_kq_tail;
 
 static bool g_shift_l, g_shift_r, g_ctrl, g_caps, g_extended;
+
+/* Unified-event decoder state (IRQ side, independent of the char queue). */
+static bool g_irq_shift;
+static bool g_irq_caps;
+static bool g_irq_extended;
+static uint16_t g_irq_pressed[128];
+
 
 /* PS/2 scan code set 1 (translated by the i8042 firmware) */
 static const char g_map_normal[128] = {
@@ -76,20 +85,91 @@ void keyboard_init(void)
     }
     g_kq_head = g_kq_tail = 0;
     g_shift_l = g_shift_r = g_ctrl = g_caps = g_extended = false;
+    g_irq_shift = g_irq_caps = g_irq_extended = false;
+    memset(g_irq_pressed, 0, sizeof(g_irq_pressed));
+}
+
+/* Unified input events for the ring-3 interface. This runs in IRQ context
+ * with its own modifier state; the character queue below is independent. */
+static void keyboard_unified(uint8_t b)
+{
+    if (b == 0xE0) {
+        g_irq_extended = true;
+        return;
+    }
+    if (b == 0xE1) {
+        return;
+    }
+    const bool release = (b & 0x80u) != 0u;
+    const uint8_t code = b & 0x7Fu;
+
+    if (g_irq_extended) {
+        g_irq_extended = false;
+        uint16_t key = 0;
+        switch (code) {
+        case 0x48: key = KEY_UP; break;
+        case 0x50: key = KEY_DOWN; break;
+        case 0x4B: key = KEY_LEFT; break;
+        case 0x4D: key = KEY_RIGHT; break;
+        case 0x47: key = KEY_HOME; break;
+        case 0x4F: key = KEY_END; break;
+        case 0x53: key = KEY_DELETE; break;
+        case 0x49: key = KEY_PGUP; break;
+        case 0x51: key = KEY_PGDN; break;
+        case 0x1C: key = '\n'; break;
+        default: break;
+        }
+        if (key != 0) {
+            input_push_key(key, release ? 0 : 1);
+        }
+        return;
+    }
+    switch (code) {
+    case 0x2A:
+    case 0x36:
+        g_irq_shift = !release;
+        return;
+    case 0x3A:
+        if (!release) {
+            g_irq_caps = !g_irq_caps;
+        }
+        return;
+    case 0x1D:
+        return; /* Ctrl is not reported as a key event */
+    default:
+        break;
+    }
+    if (release) {
+        if (g_irq_pressed[code] != 0) {
+            input_push_key(g_irq_pressed[code], 0);
+            g_irq_pressed[code] = 0;
+        }
+        return;
+    }
+    char c = g_irq_shift ? g_map_shift[code] : g_map_normal[code];
+    if (c == 0) {
+        return;
+    }
+    if (c >= 'a' && c <= 'z' && g_irq_caps) {
+        c = (char)(c - 'a' + 'A');
+    }
+    g_irq_pressed[code] = (uint16_t)(uint8_t)c;
+    input_push_key((uint16_t)(uint8_t)c, 1);
 }
 
 void keyboard_on_irq(void)
 {
     for (;;) {
-        uint8_t st = inb(KBD_STATUS);
+        const uint8_t st = inb(KBD_STATUS);
         if ((st & 0x01u) == 0u) {
             break;
         }
-        uint8_t b = inb(KBD_DATA);
         if ((st & 0x20u) != 0u) {
-            continue; /* PS/2 mouse byte, not a key */
+            break; /* AUX byte: owned by the mouse driver (IRQ12) */
         }
+        const uint8_t b = inb(KBD_DATA);
         (void)kq_push(b);
+        keyboard_unified(b);
     }
 }
 

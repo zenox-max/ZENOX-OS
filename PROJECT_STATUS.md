@@ -518,6 +518,33 @@ graphics foundation. Compositor/window-system work (M7.2.2) follows it.
   (~278 KiB, now ~45% of the ISO) for mountability; removing it was rejected
   as a usability loss.
 
+## M7.2.2 summary
+
+- **PS/2 mouse** (`src/mouse.c/.h`): bounded i8042 initialization (config byte
+  keeps keyboard IRQ1/translation, enables IRQ12 and the AUX clock), `0xF6`/
+  `0xF4` with ACK/resend handling, and a pure unit-tested 3-byte packet decoder
+  (sync, sign extension, overflow, buttons). Failure is never fatal.
+- **AUX ownership**: `keyboard.c` no longer consumes mouse bytes; each byte is
+  read once by its owner (IRQ1 vs IRQ12 on I/O APIC GSI 12).
+- **Unified input** (`src/input.c/.h`): 36-byte event structure (key press/
+  release, pointer movement, button press/release) shared with user space via
+  static asserts, a bounded 64-entry ring, drop-newest overflow with a counter,
+  and IRQ-context producers with no allocation.
+- **Ring-3 delivery**: `SYS_INPUT = 22` (validated buffer, 1..32 events,
+  non-blocking with 0 for an empty queue); `SYS_COUNT` pinned to 23 after a
+  collision with `SYS_INPUT` was caught by the fuzz suite.
+- **Pointer overlay** (`src/pointer.c/.h`): 8x12 bitmap arrow with exact
+  background save/restore, clamping on every edge with 64-bit delta math, a
+  worker-thread redraw outside IRQ context, and presentation hooks that keep
+  the overlay coherent with the back buffer (no trails, no stale pixels).
+- **Tests**: kernel suites `mouse packet decoding`, `input event ring`,
+  `pointer overlay`; ring-3 `/INPTEST.ELF`; QEMU monitor injection of mouse
+  movement/buttons and keyboard with screenshot centroid verification.
+- **Measurements**: kernel 277,504 -> 286,720 bytes; ISO 624,640 -> 643,072
+  bytes; ring 2.3 KiB static; no heap allocation or new dependency.
+- Documented in `docs/input.md`.
+- Validated under QEMU/OVMF only - no physical PS/2 hardware test.
+
 ## Build status
 
 - `.\build.ps1` - **passing**. Produces

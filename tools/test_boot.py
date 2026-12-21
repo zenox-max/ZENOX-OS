@@ -198,6 +198,20 @@ def ppm_color_counts(ppm_path, color, other):
     return a, b, width * height
 
 
+def white_centroid(ppm_path):
+    """Centroid of exactly-white pixels: the pointer sprite is the only pure
+    white element on the ZenoxOS screen."""
+    width, height, rgb = parse_ppm(ppm_path)
+    sx = sy = n = 0
+    for i in range(0, len(rgb), 3):
+        if rgb[i] == 0xFF and rgb[i + 1] == 0xFF and rgb[i + 2] == 0xFF:
+            idx = i // 3
+            sx += idx % width
+            sy += idx // width
+            n += 1
+    return (sx // n, sy // n, n) if n else (None, None, 0)
+
+
 def ppm_to_png(ppm_path, png_path):
     width, height, rgb = parse_ppm(ppm_path)
     stride = width * 3
@@ -395,6 +409,48 @@ def main():
             ps_text = ser.since(mark)
             check("no pipeline children left behind", "child" not in ps_text)
 
+            # ---- pointer + input integration through the QEMU monitor ----
+            inmon = QemuMonitor(args.monitor_port)
+            try:
+                mark = ser.mark()
+                ser.send(b"/INPTEST.ELF\n")
+                time.sleep(0.6)
+                before_ppm = os.path.join(BUILD, "ptr_before.ppm")
+                after_ppm = os.path.join(BUILD, "ptr_after.ppm")
+                inmon.command("screendump " + before_ppm.replace("\\", "/"))
+                inmon.command("mouse_move 40 20")
+                time.sleep(0.3)
+                inmon.command("mouse_button 1")
+                time.sleep(0.3)
+                inmon.command("mouse_button 0")
+                time.sleep(0.3)
+                inmon.command("sendkey a")
+                time.sleep(0.2)
+                ser.send(b"\x7f")  # erase the stray echo once the shell resumes
+                try:
+                    ser.wait_for("errors=", mark=mark, timeout=45)  # end of the summary line
+                    out = ser.since(mark)
+                    m = re.search(r"key=(\d+) move=(\d+) button=(\d+) x=(-?\d+) y=(-?\d+) errors=(\d+)", out)
+                    check("ring-3 input test reports events",
+                          m is not None and int(m.group(1)) >= 1 and int(m.group(2)) >= 1 and
+                          int(m.group(3)) >= 2 and int(m.group(6)) == 0,
+                          m.group(0) if m else "no summary")
+                    inmon.command("screendump " + after_ppm.replace("\\", "/"))
+                    if m is not None and os.path.isfile(before_ppm) and os.path.isfile(after_ppm):
+                        bx, by, bn = white_centroid(before_ppm)
+                        ax, ay, an = white_centroid(after_ppm)
+                        ex = int(m.group(4)) - 640
+                        ey = int(m.group(5)) - 360
+                        ok = (bn > 0 and an > 0 and abs((ax - bx) - ex) <= 2 and abs((ay - by) - ey) <= 2)
+                        check("pointer rendered at the reported position", ok,
+                              "moved (%d,%d) expected (%d,%d)" % (ax - bx, ay - by, ex, ey))
+                    else:
+                        check("pointer rendered at the reported position", False, "no screenshot or summary")
+                except TimeoutError:
+                    check("ring-3 input test reports events", False, "no summary")
+            finally:
+                inmon.close()
+
             ser.send(b"exit\n")
             try:
                 ser.wait_for(PROMPT, timeout=40)
@@ -469,7 +525,7 @@ def main():
         out = run_cmd("logo")
         check("logo prints banner", "ZENOX OS v0.1.0" in out and "_____" in out)
 
-        out = run_cmd("selftest", timeout=120.0)
+        out = run_cmd("selftest", timeout=300.0)
         clean = out.replace("\r\n", "\n")
         check("selftest: all suites passed", "SELFTEST COMPLETE:" in clean and " 0 failed" in clean and "[ FAIL ]" not in clean)
         m = re.search(r"SELFTEST COMPLETE: (\d+) passed, (\d+) failed", clean)

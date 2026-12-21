@@ -13,6 +13,7 @@
 #include "fd.h"
 #include "console_input.h"
 #include "pipe.h"
+#include "input.h"
 
 extern void syscall_entry(void);
 
@@ -504,6 +505,31 @@ static uint64_t sys_spawn(uint64_t path, uint64_t uargv, uint64_t uenvp,
     return pid;
 }
 
+static uint64_t sys_input(uint64_t ubuf, uint64_t max, uint64_t a3,
+                          uint64_t a4, uint64_t a5, uint64_t a6)
+{
+    (void)a3; (void)a4; (void)a5; (void)a6;
+    if (ubuf == 0 || max == 0 || max > 32) {
+        return (uint64_t)ZX_ERR(ZX_EINVAL);
+    }
+    const uint64_t bytes = max * sizeof(input_event_t);
+    if (!user_range_valid(ubuf, bytes, true)) {
+        return (uint64_t)ZX_ERR(ZX_EFAULT);
+    }
+    input_event_t events[32];
+    uint64_t n = 0;
+    while (n < max && input_pop(&events[n])) {
+        n++;
+    }
+    if (n == 0) {
+        return 0; /* empty queue: non-blocking by design */
+    }
+    if (!copy_to_user(ubuf, events, n * sizeof(input_event_t))) {
+        return (uint64_t)ZX_ERR(ZX_EFAULT);
+    }
+    return n;
+}
+
 static uint64_t sys_proclist(uint64_t ubuf, uint64_t max, uint64_t a3,
                              uint64_t a4, uint64_t a5, uint64_t a6)
 {
@@ -763,4 +789,5 @@ void syscall_init(void)
     syscall_register(SYS_PROCLIST, "proclist", sys_proclist);
     syscall_register(SYS_PIPE,   "pipe",   sys_pipe);
     syscall_register(SYS_DUP2,   "dup2",   sys_dup2);
+    syscall_register(SYS_INPUT,  "input",  sys_input);
 }

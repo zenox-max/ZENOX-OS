@@ -233,6 +233,17 @@ bool fb_get_pixel(const fb_t *fb, int x, int y, uint32_t *rgb_out)
     return true;
 }
 
+bool fb_write_raw(fb_t *fb, int x, int y, uint32_t pixel)
+{
+    const uint64_t off = fb_offset(fb, x, y);
+    if (off == ~0ull) {
+        return false;
+    }
+    memcpy(fb->base + off, &pixel, fb->bpp);
+    fb_damage_add(fb, x, y, 1, 1);
+    return true;
+}
+
 bool fb_fill_rect(fb_t *fb, int x, int y, int w, int h, uint32_t rgb)
 {
     if (fb == NULL || !fb->valid) {

@@ -24,6 +24,9 @@ bool gfx_backbuffer_init(void);
 void gfx_backbuffer_release(void);
 bool gfx_using_backbuffer(void);
 bool gfx_present(void);
+/* Hooks around presentation: `before` may add damage to the render target,
+ * `after` runs once the display is up to date (used by the pointer overlay). */
+void gfx_set_present_hooks(void (*before)(fb_t *target), void (*after)(void));
 
 /* Draws straight to the live framebuffer (used by the panic path, which must
  * never depend on the back buffer). */

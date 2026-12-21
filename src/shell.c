@@ -17,6 +17,9 @@
 #include "pci.h"
 #include "fb.h"
 #include "terminal.h"
+#include "mouse.h"
+#include "input.h"
+#include "pointer.h"
 #include "console_backend.h"
 #include "gfx_bench.h"
 #include "partition.h"
@@ -5876,6 +5879,225 @@ static void test_benchmarks(void)
     }
     test_report(fails == 0, "rendering benchmarks", detail);
 }
+static void test_mouse(void)
+{
+    mouse_decoder_t dec;
+    mouse_packet_t pkt;
+    unsigned fails = 0;
+
+    /* Assembles a packet over three bytes. */
+    mouse_decoder_init(&dec);
+    if (mouse_decode(&dec, 0x08, &pkt) != 0) fails |= 1u;
+    if (mouse_decode(&dec, 5, &pkt) != 0) fails |= 1u;
+    if (mouse_decode(&dec, 3, &pkt) != 1) fails |= 1u;
+    if (pkt.dx != 5 || pkt.dy != 3 || pkt.buttons != 0) fails |= 1u;
+
+    /* Negative movement is sign extended from the flag bits. */
+    mouse_decoder_init(&dec);
+    (void)mouse_decode(&dec, 0x38, &pkt); /* sync + X sign + Y sign */
+    (void)mouse_decode(&dec, 0xF0, &pkt);
+    if (mouse_decode(&dec, 0x10, &pkt) != 1) fails |= 2u;
+    if (pkt.dx != -16 || pkt.dy != -240) fails |= 2u;
+
+    /* Zero movement. */
+    mouse_decoder_init(&dec);
+    (void)mouse_decode(&dec, 0x08, &pkt);
+    (void)mouse_decode(&dec, 0, &pkt);
+    if (mouse_decode(&dec, 0, &pkt) != 1 || pkt.dx != 0 || pkt.dy != 0) fails |= 4u;
+
+    /* Button transitions. */
+    mouse_decoder_init(&dec);
+    (void)mouse_decode(&dec, 0x09, &pkt);
+    (void)mouse_decode(&dec, 0, &pkt);
+    if (mouse_decode(&dec, 0, &pkt) != 1 || pkt.buttons != INPUT_BTN_LEFT) fails |= 8u;
+    (void)mouse_decode(&dec, 0x0A, &pkt);
+    (void)mouse_decode(&dec, 0, &pkt);
+    if (mouse_decode(&dec, 0, &pkt) != 1 || pkt.buttons != INPUT_BTN_RIGHT) fails |= 8u;
+    (void)mouse_decode(&dec, 0x0C, &pkt);
+    (void)mouse_decode(&dec, 0, &pkt);
+    if (mouse_decode(&dec, 0, &pkt) != 1 || pkt.buttons != INPUT_BTN_MIDDLE) fails |= 8u;
+
+    /* Overflow flags. */
+    mouse_decoder_init(&dec);
+    (void)mouse_decode(&dec, 0x48, &pkt);
+    (void)mouse_decode(&dec, 0, &pkt);
+    if (mouse_decode(&dec, 0, &pkt) != 1 || !pkt.overflow_x || pkt.overflow_y) fails |= 16u;
+    mouse_decoder_init(&dec);
+    (void)mouse_decode(&dec, 0x88, &pkt);
+    (void)mouse_decode(&dec, 0, &pkt);
+    if (mouse_decode(&dec, 0, &pkt) != 1 || pkt.overflow_x || !pkt.overflow_y) fails |= 16u;
+
+    /* Resynchronization: a first byte without the sync bit is dropped, and the
+     * next well-formed packet still decodes. */
+    mouse_decoder_init(&dec);
+    if (mouse_decode(&dec, 0x07, &pkt) != -1) fails |= 32u;
+    (void)mouse_decode(&dec, 0x08, &pkt);
+    (void)mouse_decode(&dec, 1, &pkt);
+    if (mouse_decode(&dec, 2, &pkt) != 1 || pkt.dx != 1 || pkt.dy != 2) fails |= 32u;
+
+    /* Incomplete packets produce nothing. */
+    mouse_decoder_init(&dec);
+    if (mouse_decode(&dec, 0x08, &pkt) != 0 || mouse_decode(&dec, 1, &pkt) != 0) fails |= 64u;
+
+    char detail[170];
+    if (fails == 0) {
+        ksnprintf(detail, sizeof(detail),
+                  "3-byte assembly, signed deltas, zero move, button transitions, overflow flags, resync, incomplete packets");
+    } else {
+        ksnprintf(detail, sizeof(detail), "failure bitmask 0x%x", fails);
+    }
+    test_report(fails == 0, "mouse packet decoding", detail);
+}
+
+static void test_input_ring(void)
+{
+    input_event_t ev;
+    unsigned fails = 0;
+
+    while (input_pop(&ev)) {
+    }
+    if (input_pop(&ev) != 0) fails |= 1u;
+
+    input_push_key('a', 1);
+    if (input_pop(&ev) != 1 || ev.type != INPUT_EV_KEY || ev.code != 'a' || ev.value != 1) fails |= 2u;
+    if (input_pop(&ev) != 0) fails |= 2u;
+
+    for (uint32_t i = 0; i < 10; i++) {
+        input_push_key((uint16_t)('0' + i), 1);
+    }
+    for (uint32_t i = 0; i < 10; i++) {
+        if (input_pop(&ev) != 1 || ev.code != '0' + i) fails |= 4u;
+    }
+
+    /* Wraparound of the ring indices. */
+    for (uint32_t k = 0; k < 200; k++) {
+        input_push_key(0x41, 1);
+        if (input_pop(&ev) != 1) fails |= 8u;
+    }
+
+    /* Full ring: the newest events are dropped and counted, queued ones stay
+     * intact and ordered. */
+    while (input_pop(&ev)) {
+    }
+    const uint32_t before = input_overflow_count();
+    for (uint32_t i = 0; i < INPUT_RING_SIZE + 8; i++) {
+        input_push_key((uint16_t)i, 1);
+    }
+    if (input_pending() != INPUT_RING_SIZE - 1) fails |= 16u;
+    if (input_overflow_count() != before + 9) fails |= 16u;
+    for (uint32_t i = 0; i < INPUT_RING_SIZE - 1; i++) {
+        if (input_pop(&ev) != 1 || ev.code != i) fails |= 16u;
+    }
+    if (input_pop(&ev) != 0) fails |= 16u;
+
+    /* Keyboard and pointer events coexist in one ring. */
+    input_pointer_update(3, 4, INPUT_BTN_LEFT);
+    input_push_key('z', 0);
+    input_pointer_update(0, 0, 0);
+    if (input_pop(&ev) != 1 || ev.type != INPUT_EV_POINTER || ev.dx != 3 || ev.dy != 4) fails |= 32u;
+    if (input_pop(&ev) != 1 || ev.type != INPUT_EV_BUTTON || ev.code != INPUT_BTN_LEFT || ev.value != 1) fails |= 32u;
+    if (input_pop(&ev) != 1 || ev.type != INPUT_EV_KEY || ev.code != 'z' || ev.value != 0) fails |= 32u;
+    if (input_pop(&ev) != 1 || ev.type != INPUT_EV_POINTER || ev.buttons != 0) fails |= 32u;
+    if (input_pop(&ev) != 1 || ev.type != INPUT_EV_BUTTON || ev.code != INPUT_BTN_LEFT || ev.value != 0) fails |= 32u;
+
+    char detail[170];
+    if (fails == 0) {
+        ksnprintf(detail, sizeof(detail),
+                  "empty, single, ordered batch, wraparound, overflow (newest dropped, count), keyboard+pointer coexistence");
+    } else {
+        ksnprintf(detail, sizeof(detail), "failure bitmask 0x%x", fails);
+    }
+    test_report(fails == 0, "input event ring", detail);
+}
+
+static void test_pointer(void)
+{
+    static uint8_t pram[64 * 48 * 4 + 128];
+    static uint8_t clean[64 * 48 * 4];
+    fb_t rfb;
+    pointer_t ptr;
+    unsigned fails = 0;
+    uint32_t v = 0;
+
+    memset(pram, 0x5A, sizeof(pram));
+    memset(pram + 64, 0, 64 * 48 * 4);
+    if (!fb_init_ram(&rfb, pram + 64, 64 * 48 * 4, 64, 48, 64 * 4, FB_FORMAT_RGB, 0, 0, 0)) fails |= 1u;
+    memcpy(clean, rfb.base, sizeof(clean));
+
+    pointer_init(&ptr, &rfb, 10, 10);
+    if (ptr.x != 10 || ptr.y != 10) fails |= 1u;
+    pointer_composite(&ptr);
+    if (!fb_get_pixel(&rfb, 10, 10, &v) || v != fb_pack(&rfb, 0x000000)) fails |= 2u; /* outline */
+    if (!fb_get_pixel(&rfb, 11, 12, &v) || v != fb_pack(&rfb, 0xFFFFFF)) fails |= 2u; /* fill */
+
+    /* Move: the old area is restored pixel-exactly. */
+    pointer_move(&ptr, 20, 10); /* non-overlapping, so the restore is exact */
+    pointer_redraw(&ptr);
+    if (ptr.x != 30 || ptr.y != 20) fails |= 4u;
+    for (int r = 0; r < POINTER_H; r++) {
+        for (int c = 0; c < POINTER_W; c++) {
+            const uint32_t old = *(uint32_t *)(rfb.base + (uint64_t)(10 + r) * rfb.pitch + (uint64_t)(10 + c) * 4u);
+            const uint32_t ref = *(uint32_t *)(clean + (uint64_t)(10 + r) * rfb.pitch + (uint64_t)(10 + c) * 4u);
+            if (old != ref) fails |= 4u;
+        }
+    }
+
+    /* Every edge clamps. */
+    pointer_move(&ptr, -1000, -1000);
+    if (ptr.x != 0 || ptr.y != 0) fails |= 8u;
+    pointer_move(&ptr, 100000, 100000);
+    if (ptr.x != 64 - POINTER_W || ptr.y != 48 - POINTER_H) fails |= 8u;
+    pointer_set(&ptr, 0x7FFFFFFF, 0x7FFFFFFF);
+    if (ptr.x != 64 - POINTER_W || ptr.y != 48 - POINTER_H) fails |= 8u;
+    pointer_set(&ptr, -0x7FFFFFFF, -0x7FFFFFFF);
+    if (ptr.x != 0 || ptr.y != 0) fails |= 8u;
+
+    /* Repeated movement never corrupts the saved background. */
+    for (int i = 0; i < 200; i++) {
+        pointer_move(&ptr, (i % 7) - 3, (i % 5) - 2);
+        pointer_redraw(&ptr);
+    }
+    pointer_hide(&ptr);
+    if (memcmp(rfb.base, clean, sizeof(clean)) != 0) fails |= 16u;
+
+    /* Damage is registered for the overlay and for the move. */
+    fb_damage_enable(&rfb, true);
+    pointer_composite(&ptr);
+    pointer_move(&ptr, 3, 3);
+    pointer_redraw(&ptr);
+    if (!fb_damage_pending(&rfb)) fails |= 32u;
+    fb_damage_clear(&rfb);
+    pointer_hide(&ptr);
+    fb_damage_enable(&rfb, false);
+
+    /* A different pitch is honored (width 16, pitch 16*4 + 8). */
+    static uint8_t pram2[16 * 16 * 4 + 512];
+    fb_t pfb;
+    memset(pram2, 0, sizeof(pram2));
+    if (!fb_init_ram(&pfb, pram2, sizeof(pram2), 16, 16, 16 * 4 + 8, FB_FORMAT_RGB, 0, 0, 0)) fails |= 64u;
+    pointer_t p2;
+    pointer_init(&p2, &pfb, 2, 2);
+    pointer_composite(&p2);
+    if (!fb_get_pixel(&pfb, 2, 2, &v) || v != fb_pack(&pfb, 0x000000)) fails |= 64u;
+    if (!fb_get_pixel(&pfb, 3, 4, &v) || v != fb_pack(&pfb, 0xFFFFFF)) fails |= 64u;
+
+    /* Sentinels around the RAM buffer. */
+    for (uint32_t i = 0; i < 64; i++) {
+        if (pram[i] != 0x5A || pram[64 + 64 * 48 * 4 + i] != 0x5A) {
+            fails |= 128u;
+            break;
+        }
+    }
+
+    char detail[180];
+    if (fails == 0) {
+        ksnprintf(detail, sizeof(detail),
+                  "init, sprite pixels, move restores old area, all edges clamp, 200 moves, hide leaves a clean buffer, damage, pitch != width, sentinels");
+    } else {
+        ksnprintf(detail, sizeof(detail), "failure bitmask 0x%x", fails);
+    }
+    test_report(fails == 0, "pointer overlay", detail);
+}
 static int cmd_selftest(int argc, char **argv)
 {
     (void)argc;
@@ -5921,6 +6143,9 @@ static int cmd_selftest(int argc, char **argv)
     test_fb();
     test_render();
     test_backbuffer();
+    test_mouse();
+    test_input_ring();
+    test_pointer();
     test_terminal();
     test_benchmarks();
     test_partition();

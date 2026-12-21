@@ -107,12 +107,28 @@ void gfx_backbuffer_release(void)
 }
 
 /* Presents pending damage (or the whole screen) to the live framebuffer. */
+static void (*g_present_before)(fb_t *target);
+static void (*g_present_after)(void);
+
+void gfx_set_present_hooks(void (*before)(fb_t *target), void (*after)(void))
+{
+    g_present_before = before;
+    g_present_after = after;
+}
+
 bool gfx_present(void)
 {
-    if (!g_back_active) {
-        return true; /* direct mode: already on screen */
+    if (g_present_before != NULL) {
+        g_present_before(&g_fb);
     }
-    return fb_present(&g_live, &g_fb);
+    bool ok = true;
+    if (g_back_active) {
+        ok = fb_present(&g_live, &g_fb);
+    }
+    if (ok && g_present_after != NULL) {
+        g_present_after();
+    }
+    return ok;
 }
 
 /* Draws a glyph straight to the live framebuffer (panic path). */

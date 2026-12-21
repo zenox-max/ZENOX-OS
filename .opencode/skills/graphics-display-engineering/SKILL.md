@@ -27,6 +27,17 @@ repaints.
   from validated channel masks.
 - Details: `docs/graphics.md`.
 
+## Current implementation (M7.2.2: pointer overlay)
+
+- The pointer is an overlay on the final image: an 8x12 bitmap sprite drawn
+  with the context renderer on the live framebuffer, with exact background
+  save/restore.
+- Presentation hooks keep it coherent: `before` adds the pointer rectangle to
+  the back buffer's damage (the console repaints underneath), `after` re-saves
+  and redraws the sprite. Never restore a saved background across a present.
+- A kernel worker redraws out of IRQ context; short interrupt-disabled
+  sections only. Single-CPU assumptions are documented.
+
 ## Engineering responsibilities
 
 - Consume the GOP framebuffer correctly: base, size, width, height, stride and

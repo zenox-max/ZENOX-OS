@@ -41,6 +41,7 @@ extern "C" {
 #define ZX_ENOSPC   28
 #define ZX_ENOTEMPTY 39
 #define ZX_EPIPE    32
+#define ZX_ENODEV   19
 #define ZX_EBADF     9
 #define ZX_ECHILD   10
 #define ZX_EFAULT   14
@@ -76,7 +77,8 @@ enum {
     SYS_PROCLIST = 19,
     SYS_PIPE   = 20,
     SYS_DUP2   = 21,
-    SYS_COUNT
+    SYS_INPUT  = 22,
+    SYS_COUNT  = 23
 };
 
 /* Userspace-visible metadata structures (stable ABI). */

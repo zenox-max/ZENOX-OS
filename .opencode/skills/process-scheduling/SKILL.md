@@ -52,6 +52,14 @@ execution model without breaking interrupts or memory safety.
   5 GiB, `-smp 2` and `-cpu max`. Details in `docs/scheduler.md`,
   `docs/processes.md` and `docs/user-mode.md`.
 
+## Current implementation (M7.2.2: input events)
+
+- IRQ handlers decode minimal information and push it into a bounded 64-entry
+  ring; the consumer disables interrupts while popping (single-CPU atomicity).
+- Overflow drops the newest event and increments a counter (documented).
+- Ring 3 reads events through `SYS_INPUT` (non-blocking, validated buffer).
+- Pointer redraw happens in a worker thread, never in the IRQ handler.
+
 ## Engineering responsibilities
 
 - Define the task model: process, thread, address space, capabilities.

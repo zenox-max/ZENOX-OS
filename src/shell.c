@@ -5154,6 +5154,24 @@ static void test_fb(void)
         }
     }
 
+    /* --- pack/unpack round trip in every channel layout --- */
+    {
+        static const uint32_t colors[] = { 0x000000, 0xFFFFFF, 0xFF0000, 0x00FF00, 0x0000FF, 0x123456, 0xABCDEF };
+        struct { fb_format_t fmt; uint32_t rm, gm, bm; } layouts[] = {
+            { FB_FORMAT_RGB, 0, 0, 0 },
+            { FB_FORMAT_BGR, 0, 0, 0 },
+            { FB_FORMAT_MASK, 0x00FF0000, 0x0000FF00, 0x000000FF },
+            { FB_FORMAT_MASK, 0x000000FF, 0x0000FF00, 0x00FF0000 },
+        };
+        for (uint32_t l = 0; l < sizeof(layouts) / sizeof(layouts[0]); l++) {
+            if (!fb_init_ram(&fb, ram, size, FB_TEST_W, FB_TEST_H, FB_TEST_W * 4, layouts[l].fmt,
+                             layouts[l].rm, layouts[l].gm, layouts[l].bm)) fails |= 1u << 10;
+            for (uint32_t i = 0; i < sizeof(colors) / sizeof(colors[0]); i++) {
+                if (fb_unpack(&fb, fb_pack(&fb, colors[i])) != colors[i]) fails |= 1u << 10;
+            }
+        }
+    }
+
     /* --- nonstandard pitch (width 3, pitch 32) --- */
     memset(ram, 0, size);
     if (!fb_init_ram(&fb, ram, size, 3, FB_TEST_H, 32, FB_FORMAT_RGB, 0, 0, 0)) fails |= 1u << 6;
@@ -5484,6 +5502,17 @@ static void test_backbuffer(void)
         back.damage[0].w != 5 || back.damage[0].h != 5) fails |= 1u << 2;
     fb_damage_add(&back, 5, 0, 4, 5); /* adjacent: merges */
     if (back.damage_count != 1 || back.damage[0].w != 9) fails |= 1u << 2;
+    fb_damage_add(&back, 20, 10, 5, 5);
+    if (back.damage_count != 2) fails |= 1u << 2;
+    /* a bridging rectangle merges two separate regions into one */
+    fb_damage_clear(&back);
+    fb_damage_add(&back, 0, 0, 2, 2);
+    fb_damage_add(&back, 10, 0, 2, 2);
+    if (back.damage_count != 2) fails |= 1u << 14;
+    fb_damage_add(&back, 2, 0, 8, 2);
+    if (back.damage_count != 1 || back.damage[0].w != 12 || back.damage[0].h != 2) fails |= 1u << 14;
+    fb_damage_clear(&back);
+    fb_damage_add(&back, 0, 0, 2, 2);
     fb_damage_add(&back, 20, 10, 5, 5);
     if (back.damage_count != 2) fails |= 1u << 2;
     fb_damage_add(&back, 1000, 1000, 5, 5); /* fully outside: ignored */

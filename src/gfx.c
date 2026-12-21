@@ -177,34 +177,12 @@ static bool clip_rect(const fb_t *fb, int *x, int *y, int *w, int *h)
 
 bool gfx_ctx_put_pixel(fb_t *fb, int x, int y, uint32_t rgb)
 {
-    if (!ctx_ok(fb)) {
-        return false;
-    }
-    uint8_t *px = pixel_ptr(fb, x, y);
-    if (px == NULL) {
-        return false;
-    }
-    const uint32_t v = fb_pack(fb, rgb);
-    memcpy(px, &v, sizeof(v));
-    fb_damage_add(fb, x, y, 1, 1);
-    return true;
+    return fb_put_pixel(fb, x, y, rgb);
 }
 
 bool gfx_ctx_fill_rect(fb_t *fb, int x, int y, int w, int h, uint32_t rgb)
 {
-    if (!ctx_ok(fb) || !clip_rect(fb, &x, &y, &w, &h)) {
-        return false;
-    }
-    const uint32_t px = fb_pack(fb, rgb);
-    for (int row = 0; row < h; row++) {
-        uint8_t *line = fb->base + (uint64_t)(uint32_t)(y + row) * fb->pitch +
-                        (uint64_t)(uint32_t)x * fb->bpp;
-        for (int col = 0; col < w; col++) {
-            memcpy(line + (uint64_t)(uint32_t)col * fb->bpp, &px, sizeof(px));
-        }
-    }
-    fb_damage_add(fb, x, y, w, h);
-    return true;
+    return fb_fill_rect(fb, x, y, w, h, rgb);
 }
 
 bool gfx_ctx_hline(fb_t *fb, int x, int y, int len, uint32_t rgb)

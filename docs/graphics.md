@@ -1,12 +1,72 @@
-# ZenoxOS Graphics: Framebuffer Manager
+# ZenoxOS Graphics Foundation (M7.1)
 
-Status: M7.1.1. Implemented in `src/fb.c/.h`, used by `src/gfx.c`.
+Status: M7.1 complete (M7.1.6 finalization). Kernel-side graphics only: no
+desktop, window manager, compositor or GPU driver is implemented.
 
-## Framebuffer context
+## Final architecture
 
-```c
-typedef struct {
-    uint8_t    *base;     /* pixel memory (MMIO or RAM) */
+1. **Firmware framebuffer discovery** - `boot.c` `setup_gop()` scores GOP
+   modes (32-bpp RGB/BGR/bitmask, 640x480..1920x1200, preferring 1280x720),
+   calls `SetMode`, and stores base/size/width/height/stride/format/masks in
+   `zx_framebuffer_t` inside `boot_info_t` before `ExitBootServices`.
+2. **Framebuffer abstraction** - `fb_t` (`fb.c/.h`): validated geometry
+   (base, dimensions, bpp 4, `pitch >= width*4`, `size >= pitch*height`), the
+   single pack/unpack implementation, bounds-checked accessors, and a bounded
+   damage list. Firmware facts (`zx_framebuffer_t`) stay separate.
+3. **Rendering contexts** - every accessor takes an explicit `fb_t *`; tests
+   use RAM-backed contexts, the system uses the live and default contexts.
+4. **Drawing primitives** - `gfx_ctx_*`: pixel, filled rectangle, h/v line,
+   arbitrary line (Cohen-Sutherland + Bresenham), rectangle outline, glyph.
+5. **Back-buffer architecture** - one PMM-backed buffer with the display's
+   geometry, allocated after `pmm_init` under a 16 MiB budget (3.52 MiB at
+   1280x720 = 900 pages), seeded from the screen, released back to the PMM.
+6. **Damage tracking** - at most 16 merged rectangles per tracking context,
+   clipped, with full-screen fallback on overflow; only the back buffer
+   tracks, so direct rendering records nothing.
+7. **Presentation** - `gfx_present()`/`fb_present()` copy damage (or the whole
+   visible area) with independent pitches and optional format conversion;
+   damage is cleared only after success.
+8. **Terminal core** - `terminal.c` owns the character grid, cursor, wrap,
+   scroll policy and attributes behind a backend vtable, with no framebuffer
+   access.
+9. **Console backend** - `console_backend.c` renders cells, the cursor, clears
+   and scrolling through `gfx_ctx_*`, draws the status bars and presents; its
+   context is explicit so it can target live, back or RAM buffers.
+10. **Panic and serial behavior** - `con_write_fb_only` switches the backend
+    to direct mode on the live framebuffer (no cursor, no presentation); the
+    panic handler writes serial first and never depends on the back buffer.
+11. **Resource allocation** - see the ownership table below.
+12. **Benchmark infrastructure** - `gfx_bench.c` with the `gfxbench` command;
+    fifteen validated operations timed with the calibrated TSC (best of
+    three), never run at boot.
+13. **Failure handling** - see the table below.
+14. **Known limitations** - see the final section.
+
+## Resource ownership
+
+| Resource | Owner | Released when |
+|---|---|---|
+| Back-buffer pages | `gfx.c` (`g_back_base`, `g_back_pages`) | `gfx_backbuffer_release()` or init failure |
+| Live/default `fb_t` | `gfx.c` statics | never (system lifetime) |
+| Console backend & terminal state | `console.c` statics | never |
+| Benchmark buffers | `gfx_bench.c` statics | never |
+| Damage rectangles | inside their `fb_t` | on present or explicit clear |
+
+## Failure handling
+
+| Condition | Behavior |
+|---|---|
+| Missing/invalid GOP information | boot stops after a serial diagnostic (no console exists) - pre-existing design |
+| Invalid framebuffer dimensions/pitch/size | `fb_init()` fails; `gfx_init()` fails; same boot stop |
+| Unsupported pixel format | rejected during GOP mode scoring and by `fb_init` |
+| Back-buffer allocation or validation failure | direct framebuffer mode, boot continues |
+| Presentation failure | pending damage is retained |
+| Damage overflow | the whole screen is presented next |
+| TSC not calibrated | benchmark still runs; ns/op and MiB/s report 0 |
+| Invalid drawing dimensions | primitives return false, nothing is written |
+| Degenerate terminal dimensions | the terminal is inert |
+
+ /* pixel memory (MMIO or RAM) */
     uint64_t    size;     /* buffer size in bytes */
     uint32_t    width;    /* visible pixels per line */
     uint32_t    height;

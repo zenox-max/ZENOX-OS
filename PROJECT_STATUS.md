@@ -412,6 +412,37 @@ Last updated: 2026-12-20
   unchanged, damage overflow degrades to a full present.
 - Documented in `docs/graphics.md`.
 
+## M7.1.6 summary
+
+- **Integration audit**: the pipeline interfaces are consistent (boot -> fb ->
+  gfx -> terminal/backend -> console) and no subsystem bypasses validation.
+  The one duplication found - `fb_put_pixel`/`fb_fill_rect` vs
+  `gfx_ctx_put_pixel`/`gfx_ctx_fill_rect` - was consolidated onto the
+  framebuffer manager (image shrank by 512 bytes).
+- **Memory/lifecycle audit**: explicit ownership table documented; repeated
+  back-buffer init/release leaves the PMM unchanged; failure paths return
+  pages; the default and live contexts are stable statics, so no stale
+  pointers.
+- **Error-handling audit**: documented matrix; graphics allocation failure
+  never blocks boot; a missing GOP remains a pre-existing fatal condition
+  (serial diagnostic, then halt) because no console exists without it.
+- **Tests**: added pack/unpack round-trips for every channel layout and
+  bridging damage merges; no timing-threshold tests were introduced.
+- **M7.1 is complete**: framebuffer manager, context renderer, back buffer,
+  damage tracking, presentation, terminal core, console backend and benchmark
+  infrastructure form a coherent, validated subsystem.
+- Documented in `docs/graphics.md`.
+
+## Desktop identity (architectural requirement, not implemented)
+
+ZenoxOS keeps its own independent desktop identity. A Nothing-inspired visual
+style is an optional, seamlessly supported style - it is not ZenoxOS's primary
+UI. The eventual desktop must support a native ZenoxOS identity, optional
+Nothing-inspired styling, additional styles, shared desktop functionality
+across styles, consistent application compatibility and centralized
+customization. Visual styles must never become dependencies of the kernel,
+framebuffer manager or other foundational subsystems.
+
 ## Build status
 
 - `.\build.ps1` - **passing**. Produces

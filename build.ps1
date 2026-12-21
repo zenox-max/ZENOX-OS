@@ -100,13 +100,31 @@ Write-Host "Assembler : $(& $Nasm -v)"
 $UserDir = Join-Path $Root 'user'
 $UserOut = Join-Path $BuildDir 'user'
 New-Item -ItemType Directory -Force -Path $UserOut | Out-Null
-foreach ($prog in 'hello', 'init', 'args') {
+$UserInc = @('-I', $UserDir)
+$UserRtDir = Join-Path $UserDir 'runtime'
+$UserRtOut = Join-Path $UserOut 'rt'
+New-Item -ItemType Directory -Force -Path $UserRtOut | Out-Null
+$RuntimeObjs = @()
+foreach ($rt in 'crt', 'syscall', 'string', 'malloc', 'stdlib', 'printf') {
+    $rtObj = Join-Path $UserRtOut ($rt + '.o')
+    & $Clang --target=x86_64-unknown-elf -ffreestanding -fno-stack-protector -mno-red-zone `
+        -mcmodel=large -O2 -nostdlib -Wall -Wextra -Werror @UserInc `
+        -c (Join-Path $UserRtDir ($rt + '.c')) -o $rtObj
+    if ($LASTEXITCODE -ne 0) { throw "User runtime compile failed: $rt" }
+    $RuntimeObjs += $rtObj
+}
+foreach ($prog in 'hello', 'init', 'args', 'libtest') {
     $UserObj = Join-Path $UserOut ($prog + '.o')
     $UserElf = Join-Path $UserOut ($prog + '.elf')
     & $Clang --target=x86_64-unknown-elf -ffreestanding -fno-stack-protector -mno-red-zone `
-        -mcmodel=large -O2 -nostdlib -c (Join-Path $UserDir ($prog + '.c')) -o $UserObj
+        -mcmodel=large -O2 -nostdlib -Wall -Wextra -Werror @UserInc `
+        -c (Join-Path $UserDir ($prog + '.c')) -o $UserObj
     if ($LASTEXITCODE -ne 0) { throw "User program compile failed: $prog" }
-    & $LdLld -T (Join-Path $UserDir 'user.ld') --no-dynamic-linker -o $UserElf $UserObj
+    if ($prog -eq 'hello') {
+        & $LdLld -T (Join-Path $UserDir 'user.ld') --no-dynamic-linker -o $UserElf $UserObj
+    } else {
+        & $LdLld -T (Join-Path $UserDir 'user.ld') --no-dynamic-linker -o $UserElf $UserObj @RuntimeObjs
+    }
     if ($LASTEXITCODE -ne 0) { throw "User program link failed: $prog" }
     Write-Host ("User ELF  : {0} ({1:N0} bytes)" -f $UserElf, (Get-Item $UserElf).Length)
 }

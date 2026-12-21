@@ -4777,6 +4777,33 @@ static void test_args(void)
     }
     test_report(fails == 0, "arguments + environment", detail);
 }
+static void test_user_runtime(void)
+{
+    unsigned fails = 0;
+    if (vfs_mount_count() == 0 && ensure_test_root() != VFS_OK) {
+        test_report(false, "user-space runtime", "cannot mount the root filesystem");
+        return;
+    }
+    const uint32_t rec = process_exit_record_count();
+    if (process_spawn_path_args("/LIBTEST.ELF", "libtest", 0, NULL, 0, NULL, NULL) != VFS_OK) {
+        fails |= 1u << 0;
+    } else if (!wait_exit_records(rec + 1, 300)) {
+        fails |= 1u << 1;
+    } else {
+        const process_exit_record_t *r = process_exit_record(rec);
+        if (r == NULL || !r->valid || r->status != 0) {
+            fails |= 1u << 2;
+        }
+    }
+    char detail[170];
+    if (fails == 0) {
+        ksnprintf(detail, sizeof(detail),
+                  "libtest in ring 3: string/memory, heap (incl. overflow + failure), numeric, printf, syscalls, file I/O all passed");
+    } else {
+        ksnprintf(detail, sizeof(detail), "failure bitmask 0x%x", fails);
+    }
+    test_report(fails == 0, "user-space runtime", detail);
+}
 static int cmd_selftest(int argc, char **argv)
 {
     (void)argc;
@@ -4835,6 +4862,7 @@ static int cmd_selftest(int argc, char **argv)
     test_vfs_exec();
     test_process_lifecycle();
     test_args();
+    test_user_runtime();
 
     int cpp_failures = cpp_selftest();
     char cpp_detail[64];

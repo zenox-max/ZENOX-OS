@@ -266,10 +266,23 @@ Last updated: 2026-12-20
   supported, no escapes/pipes/redirection), mounting the root if needed.
 - Documented in `docs/arguments-environment.md`.
 
+## M6.4 summary
+
+- **User-space runtime** (`user/runtime/`): crt startup, syscall wrappers
+  (`zx.h`), strings/memory, a bounded 256 KiB heap, numeric conversion and a
+  limited `printf`; declared in `zxlib.h` and linked statically into every app.
+- `init` and `args` were migrated onto the runtime; `libtest` was added as a
+  ring-3 library test.
+- Build: runtime objects compiled once and linked into each application with
+  `ld.lld`; all user code is freestanding with `-Wall -Wextra -Werror`.
+- Verified in ring 3: string/memory/heap/numeric/format/syscall/file checks
+  all pass; heap overflow and failure paths are exercised.
+- Documented in `docs/user-runtime.md`.
+
 ## Build status
 
 - `.\build.ps1` - **passing**. Produces
-  `build/esp/EFI/BOOT/BOOTX64.EFI` (222,208 bytes, PE32+, EFI application,
+  `build/esp/EFI/BOOT/BOOTX64.EFI` (223,232 bytes, PE32+, EFI application,
   entry `efi_entry`), `build/user/hello.elf` (13,040 bytes),
   `build/user/init.elf` (9,112 bytes) and `build/zenox.iso` (8,624,128 bytes).
 - Toolchain: Clang 23.1.7, NASM 3.02, lld-link 23.1.7, QEMU 11.2.0, Python 3.15.
@@ -278,14 +291,14 @@ Last updated: 2026-12-20
 
 | Configuration | Result |
 |---|---|
-| ESP, 256 MiB | **26/26 boot checks**, 47/47 self-tests |
-| ISO, 256 MiB | **26/26 boot checks**, 47/47 self-tests |
-| ESP, 2048 MiB | **26/26 boot checks**, 47/47 self-tests |
-| ESP, 5120 MiB (RAM above 4 GiB) | **26/26 boot checks**, 47/47 self-tests |
-| ESP, `-smp 2` | **26/26 boot checks**, 47/47 self-tests |
-| ESP, `-cpu max` | **26/26 boot checks**, 47/47 self-tests |
+| ESP, 256 MiB | **26/26 boot checks**, 48/48 self-tests |
+| ISO, 256 MiB | **26/26 boot checks**, 48/48 self-tests |
+| ESP, 2048 MiB | **26/26 boot checks**, 48/48 self-tests |
+| ESP, 5120 MiB (RAM above 4 GiB) | **26/26 boot checks**, 48/48 self-tests |
+| ESP, `-smp 2` | **26/26 boot checks**, 48/48 self-tests |
+| ESP, `-cpu max` | **26/26 boot checks**, 48/48 self-tests |
 
-The 47 kernel self-test suites include strings, framebuffer, PMM, heap
+The 48 kernel self-test suites include strings, framebuffer, PMM, heap
 (slab/large/aligned/free/reuse/double-free), IDT (256 gates), timer rate
 accuracy (APIC vs PIT), RTC, CPUID/TSC, COM1/i8042, paging, protection and
 fault recovery, ACPI, APIC + vector registry, SMP topology, kernel threads,
@@ -297,7 +310,7 @@ lifecycle stress, concurrency soak, block storage + virtio-blk, partition tables
 file descriptors + file syscalls, file lifecycle + ENOSPC + fd limits, block flush +
 write ordering, directories (mkdir + extension), unlink + rmdir, rename (file + directory), arbitrary truncation, long file names (write path),
 filesystem integrity checker, VFS hardening, filesystem stress + integrity,
-ELF execution from VFS, process lifecycle + wait, arguments + environment, and the C++ runtime.
+ELF execution from VFS, process lifecycle + wait, arguments + environment, user-space runtime, and the C++ runtime.
 
 ## Verified limitations
 

@@ -30,6 +30,10 @@ execution model without breaking interrupts or memory safety.
   envp[] and NUL-terminated strings; entry has RSP % 16 == 8. Limits: 8 args,
   8 env entries, 128 bytes/string, 1024 combined bytes. Validate counts,
   pointers, lengths and KEY=VALUE format before creating a process.
+- User-space runtime (M6.4): `user/runtime` provides startup, syscall wrappers,
+  strings, a bounded static heap, numeric conversion and a limited printf,
+  linked statically into each app. Heap memory lives in the app's own address
+  space; no kernel heap is reachable from user code.
 - Executables are loaded from the VFS (`process_spawn_path`): open, size
   bound (256 KiB), full read into a bounded kernel buffer, `elf_validate`,
   then the existing loader/process path; every failure path frees its buffer

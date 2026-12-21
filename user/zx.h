@@ -1,0 +1,107 @@
+#pragma once
+/*
+ * ZenoxOS user-space system-call ABI (ZX ABI v1).
+ *
+ * Mirrors the kernel's src/syscall.h. Applications use these wrappers only;
+ * no kernel-internal structure is exposed.
+ *
+ * Calling convention: RAX = number, RDI/RSI/RDX/R10/R8/R9 = arguments.
+ * Return: RAX >= 0 result, or a negative error code (-ZX_E...).
+ * Preserved: RBX, RBP, R12-R15. Clobbered: RAX, RCX, R11 and the argument
+ * registers (the kernel does not preserve them).
+ */
+
+typedef unsigned long zx_u64;
+typedef long zx_i64;
+typedef unsigned int zx_u32;
+typedef signed int zx_i32;
+
+#define ZX_SYS_GETPID    0
+#define ZX_SYS_EXIT      1
+#define ZX_SYS_WRITE     2
+#define ZX_SYS_INFO      3
+#define ZX_SYS_YIELD     4
+#define ZX_SYS_SLEEP     5
+#define ZX_SYS_OPEN      6
+#define ZX_SYS_READ      7
+#define ZX_SYS_CLOSE     8
+#define ZX_SYS_STAT      9
+#define ZX_SYS_SEEK      10
+#define ZX_SYS_GETDENTS  11
+#define ZX_SYS_MKDIR     12
+#define ZX_SYS_UNLINK    13
+#define ZX_SYS_RMDIR     14
+#define ZX_SYS_RENAME    15
+#define ZX_SYS_TRUNCATE  16
+#define ZX_SYS_WAIT      17
+
+#define ZX_EPERM      1
+#define ZX_ENOENT     2
+#define ZX_EIO        5
+#define ZX_ENOEXEC    8
+#define ZX_EBADF      9
+#define ZX_ECHILD     10
+#define ZX_ENOMEM     12
+#define ZX_EBUSY      16
+#define ZX_EEXIST     17
+#define ZX_EXDEV      18
+#define ZX_ENOTDIR    20
+#define ZX_EINVAL     22
+#define ZX_EMFILE     24
+#define ZX_ENOSPC     28
+#define ZX_ENOSYS     38
+#define ZX_ENOTEMPTY  39
+#define ZX_EFAULT     14
+
+#define ZX_O_RDONLY 0u
+#define ZX_O_WRONLY 1u
+#define ZX_O_RDWR   2u
+#define ZX_O_CREAT  0x40u
+#define ZX_O_TRUNC  0x200u
+
+#define ZX_SEEK_SET 0
+#define ZX_SEEK_CUR 1
+#define ZX_SEEK_END 2
+
+#define ZX_STDIN  0
+#define ZX_STDOUT 1
+#define ZX_STDERR 2
+
+#define ZX_MODE_DIR  0x4000u
+#define ZX_MODE_FILE 0x8000u
+
+/* Userspace metadata structures (stable ABI, 24 and 72 bytes). */
+typedef struct {
+    zx_u64 size;
+    zx_u64 ino;
+    zx_u32 mode;
+    zx_u32 pad;
+} zx_stat_t;
+
+typedef struct {
+    zx_u64 ino;
+    zx_u32 mode;
+    zx_u32 name_len;
+    char   name[56];
+} zx_dirent_t;
+
+/* Raw system call; prefer the typed wrappers below. */
+long zx_syscall(long nr, long a1, long a2, long a3, long a4, long a5, long a6);
+
+long zx_getpid(void);
+__attribute__((noreturn)) void zx_exit(int status);
+long zx_write(int fd, const void *buf, zx_u64 len);
+long zx_read(int fd, void *buf, zx_u64 len);
+long zx_open(const char *path, zx_u32 flags);
+long zx_close(int fd);
+long zx_stat(const char *path, zx_stat_t *st);
+long zx_seek(int fd, zx_i64 offset, int whence);
+long zx_getdents(int fd, zx_dirent_t *buf, zx_u64 len);
+long zx_yield(void);
+long zx_sleep(zx_u64 ticks);
+long zx_wait(long pid, zx_u64 *status);
+long zx_mkdir(const char *path);
+long zx_unlink(const char *path);
+long zx_rmdir(const char *path);
+long zx_rename(const char *old_path, const char *new_path);
+long zx_truncate(const char *path, zx_u64 size);

@@ -17,6 +17,8 @@
 #include "pci.h"
 #include "partition.h"
 #include "vfs.h"
+#include "rootfs.h"
+#include "console_input.h"
 #include "fd.h"
 #include "syscall.h"
 #include "timer.h"
@@ -2672,31 +2674,9 @@ static unsigned fat_check_tree(const char *root, int kind)
     return fails;
 }
 
-static partition_table_t g_root_table;
-
-static bool root_is_mounted(void)
-{
-    for (uint32_t i = 0; i < vfs_mount_count(); i++) {
-        const vfs_mount_t *m = vfs_mount_at(i);
-        if (m != NULL && strcmp(m->path, "/") == 0) {
-            return true;
-        }
-    }
-    return false;
-}
-
-/* Idempotent root mount for tests and commands. The mount outlives every
- * caller, so its block device must live in static storage. */
 static int ensure_test_root(void)
 {
-    if (root_is_mounted()) {
-        return VFS_OK;
-    }
-    block_device_t *disk = block_get(1);
-    if (disk == NULL || partition_scan(disk, &g_root_table) != PART_OK || g_root_table.count < 2) {
-        return VFS_EIO;
-    }
-    return vfs_mount(&g_root_table.parts[1].dev, "/", "fat");
+    return rootfs_mount();
 }
 
 static void test_fs(void)
@@ -2711,7 +2691,7 @@ static void test_fs(void)
     }
 
     /* Registration errors. */
-    if (vfs_mount(&gpt.parts[1].dev, "/", "nofs") != VFS_ENOSYS) fails |= 1u << 0;
+    if (block_get(0) && vfs_mount(block_get(0), "/rawtest", "nofs") != VFS_ENOSYS) fails |= 1u << 0;
     /* Mounting the raw pattern disk must fail cleanly (invalid BPB). */
     if (block_get(0) && vfs_mount(block_get(0), "/raw", "fat") == VFS_OK) fails |= 1u << 0;
 
@@ -3252,7 +3232,7 @@ static void test_flush(void)
         if (vfs_mount_count() == 0) {
             if (ensure_test_root() != VFS_OK) fails |= 1u << 5;
         }
-        block_device_t *fsdev = &g_root_table.parts[1].dev;
+        block_device_t *fsdev = rootfs_device();
         vfs_file_t *f = NULL;
         uint64_t before = fsdev->flush_count;
         if (vfs_open_flags("/ORDER.TXT", VFS_O_RDWR | VFS_O_CREAT | VFS_O_TRUNC, &f) != VFS_OK) {
@@ -3463,10 +3443,10 @@ static void test_mkdir(void)
     }
 
     /* Durability ordering: a mkdir ends with a flush when supported. */
-    if (block_supports_flush(&g_root_table.parts[1].dev)) {
-        const uint64_t before = g_root_table.parts[1].dev.flush_count;
+    if (block_supports_flush(rootfs_device())) {
+        const uint64_t before = rootfs_device()->flush_count;
         if (vfs_mkdir("/FLUSHCHK", VFS_MODE_DIR) == VFS_OK) {
-            if (g_root_table.parts[1].dev.flush_count <= before || !g_root_table.parts[1].dev.last_was_flush) {
+            if (rootfs_device()->flush_count <= before || !rootfs_device()->last_was_flush) {
                 fails |= 1u << 13;
             }
         } else {
@@ -3658,12 +3638,12 @@ static void test_unlink(void)
     }
 
     /* Flush ordering, then an injected flush failure (reported, not hidden). */
-    if (block_supports_flush(&g_root_table.parts[1].dev)) {
+    if (block_supports_flush(rootfs_device())) {
         if (vfs_open_flags("/FL.TXT", VFS_O_RDWR | VFS_O_CREAT | VFS_O_TRUNC, &f) == VFS_OK) {
             vfs_close(f);
-            const uint64_t before = g_root_table.parts[1].dev.flush_count;
+            const uint64_t before = rootfs_device()->flush_count;
             if (vfs_unlink("/FL.TXT") == VFS_OK) {
-                if (g_root_table.parts[1].dev.flush_count <= before || !g_root_table.parts[1].dev.last_was_flush) {
+                if (rootfs_device()->flush_count <= before || !rootfs_device()->last_was_flush) {
                     fails |= 1u << 10;
                 }
             } else {
@@ -3783,7 +3763,7 @@ static void test_rename(void)
         fails |= 1u << 3;
     } else {
         uint32_t parent = 0;
-        if (!fat_dir_dotdot(&g_root_table.parts[1].dev, (uint32_t)st_dir.ino, &parent) ||
+        if (!fat_dir_dotdot(rootfs_device(), (uint32_t)st_dir.ino, &parent) ||
             parent != (uint32_t)st_parent.ino) fails |= 1u << 3;
     }
 
@@ -5222,11 +5202,7 @@ static void execute_line(void)
 
 static int next_event(void)
 {
-    int ev = keyboard_get_event();
-    if (ev != KEY_NONE) {
-        return ev;
-    }
-    return serial_get_event();
+    return console_input_event();
 }
 
 void shell_run(void)

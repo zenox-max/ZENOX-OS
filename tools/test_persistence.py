@@ -64,6 +64,12 @@ def boot_and_run_init(port, expect, timeout=180):
     proc = subprocess.Popen(cmd, cwd=ROOT, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
         ser = SerialConsole(port)
+        # The ring-3 shell starts at boot; leave it for the kernel shell.
+        try:
+            ser.wait_for("zenox user shell", timeout=60)
+            ser.send(b"exit\n")
+        except TimeoutError:
+            pass
         ser.wait_for(PROMPT, timeout=timeout)
         mark = ser.mark()
         ser.send(b"init\n")

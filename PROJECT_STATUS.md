@@ -279,10 +279,24 @@ Last updated: 2026-12-20
   all pass; heap overflow and failure paths are exercised.
 - Documented in `docs/user-runtime.md`.
 
+## M6.5 summary
+
+- **Ring-3 shell** (`/SHELL.ELF`, `user/shell.c`): command loop, tokenizer with
+  double quotes, built-ins (`pwd cd ls cat mkdir touch rm rmdir mv stat clear
+  echo help exit ps whoami uname`) and external ELF execution with wait and
+  exit-status reporting.
+- **Kernel support**: fd 0 blocking console input (`console_input`),
+  `SYS_SPAWN = 18` and `SYS_PROCLIST = 19`, and a consolidated root-filesystem
+  owner (`rootfs`) shared by the boot launcher and the tests.
+- **Boot integration**: `/SHELL.ELF` is launched at boot and the kernel waits;
+  on exit, crash or failed load the kernel recovery shell starts.
+- Verified interactively over the console in all six configurations plus the
+  same-image persistence test.
+
 ## Build status
 
 - `.\build.ps1` - **passing**. Produces
-  `build/esp/EFI/BOOT/BOOTX64.EFI` (223,232 bytes, PE32+, EFI application,
+  `build/esp/EFI/BOOT/BOOTX64.EFI` (225,280 bytes, PE32+, EFI application,
   entry `efi_entry`), `build/user/hello.elf` (13,040 bytes),
   `build/user/init.elf` (9,112 bytes) and `build/zenox.iso` (8,624,128 bytes).
 - Toolchain: Clang 23.1.7, NASM 3.02, lld-link 23.1.7, QEMU 11.2.0, Python 3.15.
@@ -291,12 +305,12 @@ Last updated: 2026-12-20
 
 | Configuration | Result |
 |---|---|
-| ESP, 256 MiB | **26/26 boot checks**, 48/48 self-tests |
-| ISO, 256 MiB | **26/26 boot checks**, 48/48 self-tests |
-| ESP, 2048 MiB | **26/26 boot checks**, 48/48 self-tests |
-| ESP, 5120 MiB (RAM above 4 GiB) | **26/26 boot checks**, 48/48 self-tests |
-| ESP, `-smp 2` | **26/26 boot checks**, 48/48 self-tests |
-| ESP, `-cpu max` | **26/26 boot checks**, 48/48 self-tests |
+| ESP, 256 MiB | **39/39 boot checks**, 48/48 self-tests |
+| ISO, 256 MiB | **39/39 boot checks**, 48/48 self-tests |
+| ESP, 2048 MiB | **39/39 boot checks**, 48/48 self-tests |
+| ESP, 5120 MiB (RAM above 4 GiB) | **39/39 boot checks**, 48/48 self-tests |
+| ESP, `-smp 2` | **39/39 boot checks**, 48/48 self-tests |
+| ESP, `-cpu max` | **39/39 boot checks**, 48/48 self-tests |
 
 The 48 kernel self-test suites include strings, framebuffer, PMM, heap
 (slab/large/aligned/free/reuse/double-free), IDT (256 gates), timer rate
@@ -422,6 +436,15 @@ panic path de-duplicated on serial.
   documents `EBADF`; the syscall wrapper now maps it.
 - The persistence assertion compared 9 bytes against a 10-byte marker (test
   bug; the filesystem write and remount read-back were correct).
+
+**M6.5**:
+
+- `sys_spawn` treated `copy_user_string`'s integer status as a boolean, so a
+  *successful* string copy was rejected and external commands could never run.
+- The user `printf` did not consume length modifiers (`%ld`, `%lu`, `%zu`) and
+  printed them literally.
+- The VFS test tried to mount `/` again after the boot launcher had already
+  mounted it (expected ENOSYS, got EBUSY); it now uses a free path.
 
 **M5 stage 4.2**:
 

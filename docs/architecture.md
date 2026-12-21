@@ -56,6 +56,9 @@ kernel                src/kernel.c      zenox_entry(), init order
 | Threads | `thread.c/.h`, `arch/thread.asm` | TCBs, guarded stacks, context switch, preemptive scheduler, wait queues and mutexes |
 | Processes | `process.c/.h` | PCBs, private address spaces, switching, ownership and cleanup |
 | Syscalls | `syscall.c/.h`, `arch/syscall.asm` | ABI, dispatcher, SYSCALL/SYSRET entry and return |
+| Console input | `console_input.c/.h` | Blocking/non-blocking console reads for kernel and user processes |
+| Root filesystem | `rootfs.c/.h` | Single owner of the mounted root partition table and device |
+| User shell | `user/shell.c` | Ring-3 command shell (`/SHELL.ELF`) |
 | User access | `uaccess.c/.h` | User pointer validation and bounded copies |
 | ELF / user mode | `elf.c/.h`, `arch/usermode.asm`, `arch/user_elf.asm`, `user/` | ELF64 validation and loading, ring-3 entry, executables loaded from the VFS (M6.1) |
 | PCI | `pci.c/.h` | Config space, device enumeration, BAR sizing and mapping |

@@ -327,6 +327,50 @@ def main():
 
     mon = None
     try:
+        # ---- ring-3 user shell (auto-started at boot) ----
+        ushell_seen = False
+        try:
+            ser.wait_for("zenox user shell", timeout=40)
+            ushell_seen = True
+        except TimeoutError:
+            pass
+        check("user shell starts at boot", ushell_seen)
+        if ushell_seen:
+            shell_cases = [
+                ("echo hello world", "hello world"),
+                ("pwd", "/"),
+                ("ls", "HELLO.TXT"),
+                ("cat /HELLO.TXT", "Hello from"),
+                ('echo "two words"', "two words"),
+                ("nosuchcmd", "cannot execute"),
+                ("/HELLO.ELF", "ZENOX user"),
+                ("ps", "pid ppid"),
+                ("uname", "ZenoxOS"),
+                ("mkdir /TMPD", None),
+                ("ls /", "TMPD"),
+                ("rmdir /TMPD", None),
+                ("stat /HELLO.TXT", "size="),
+            ]
+            for cmd, expect in shell_cases:
+                mark = ser.mark()
+                ser.send(cmd.encode() + b"\n")
+                if expect:
+                    try:
+                        ser.wait_for(expect, mark=mark, timeout=25)
+                        ok = True
+                    except TimeoutError:
+                        ok = False
+                    check("user shell: %s" % cmd, ok)
+                else:
+                    time.sleep(0.4)
+            ser.send(b"exit\n")
+            try:
+                ser.wait_for(PROMPT, timeout=40)
+                exited = True
+            except TimeoutError:
+                exited = False
+            check("user shell exits back to the kernel shell", exited)
+
         print("Waiting for the ZENOX shell prompt (OVMF + kernel boot) ...")
         try:
             first = ser.wait_for(PROMPT, mark=0, timeout=args.boot_timeout, what="first prompt")

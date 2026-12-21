@@ -21,6 +21,7 @@
 #include "fat.h"
 #include "syscall.h"
 #include "timer.h"
+#include "rootfs.h"
 #include "keyboard.h"
 #include "shell.h"
 
@@ -44,6 +45,23 @@ static void fmt_mib(char *buf, size_t cap, uint64_t bytes)
     uint64_t whole = bytes >> 20;
     uint64_t tenth = ((bytes & 0xFFFFFu) * 10u) >> 20;
     ksnprintf(buf, cap, "%llu.%llu MiB", (unsigned long long)whole, (unsigned long long)tenth);
+}
+
+void kernel_launch_user_shell(void)
+{
+    if (rootfs_mount() != VFS_OK) {
+        kprintf("user shell: no root filesystem - kernel shell only\n");
+        return;
+    }
+    if (process_spawn_path("/SHELL.ELF", "ushell", 0, 0, NULL) != VFS_OK) {
+        kprintf("user shell: /SHELL.ELF unavailable - kernel shell only\n");
+        return;
+    }
+    uint64_t status = 0;
+    uint32_t child = 0;
+    (void)process_wait((int64_t)~0ull, &status, &child);
+    kprintf("\nuser shell exited (status 0x%llx) - kernel shell recovered\n",
+            (unsigned long long)status);
 }
 
 void kernel_main(const boot_info_t *info)
@@ -190,5 +208,6 @@ void kernel_main(const boot_info_t *info)
 
     sched_start();
     kprintf("\n");
+    kernel_launch_user_shell();
     shell_run();
 }

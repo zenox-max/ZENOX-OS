@@ -34,6 +34,10 @@ execution model without breaking interrupts or memory safety.
   strings, a bounded static heap, numeric conversion and a limited printf,
   linked statically into each app. Heap memory lives in the app's own address
   space; no kernel heap is reachable from user code.
+- User shell (M6.5): `/SHELL.ELF` runs in ring 3 at boot; the kernel waits for
+  it and falls back to its own shell on exit or failure. External commands are
+  spawned with `SYS_SPAWN` and waited for with `SYS_WAIT`; fd 0 is blocking
+  console input.
 - Executables are loaded from the VFS (`process_spawn_path`): open, size
   bound (256 KiB), full read into a bounded kernel buffer, `elf_validate`,
   then the existing loader/process path; every failure path frees its buffer

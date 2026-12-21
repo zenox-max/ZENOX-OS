@@ -34,6 +34,8 @@ typedef signed int zx_i32;
 #define ZX_SYS_RENAME    15
 #define ZX_SYS_TRUNCATE  16
 #define ZX_SYS_WAIT      17
+#define ZX_SYS_SPAWN     18
+#define ZX_SYS_PROCLIST  19
 
 #define ZX_EPERM      1
 #define ZX_ENOENT     2
@@ -66,6 +68,23 @@ typedef signed int zx_i32;
 #define ZX_STDIN  0
 #define ZX_STDOUT 1
 #define ZX_STDERR 2
+
+#define ZX_INFO_ABI_VERSION     0
+#define ZX_INFO_KERNEL_VERSION  1
+#define ZX_INFO_MEM_TOTAL_PAGES 2
+#define ZX_INFO_MEM_FREE_PAGES  3
+#define ZX_INFO_CPU_COUNT       4
+#define ZX_INFO_TICK_HZ         5
+#define ZX_INFO_UPTIME_TICKS    6
+#define ZX_INFO_PAGE_SIZE       7
+
+/* Process list entry (matches the kernel's zx_procinfo_t). */
+typedef struct {
+    zx_u32 pid;
+    zx_u32 parent;
+    zx_u32 state;
+    char   name[16];
+} zx_procinfo_t;
 
 #define ZX_MODE_DIR  0x4000u
 #define ZX_MODE_FILE 0x8000u
@@ -105,3 +124,6 @@ long zx_unlink(const char *path);
 long zx_rmdir(const char *path);
 long zx_rename(const char *old_path, const char *new_path);
 long zx_truncate(const char *path, zx_u64 size);
+long zx_spawn(const char *path, char *const argv[], char *const envp[]);
+long zx_proclist(zx_procinfo_t *buf, zx_u64 max);
+long zx_info(zx_u64 field);

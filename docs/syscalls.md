@@ -30,7 +30,11 @@ New calls get new numbers. Registered names are available through
 | 4 | `yield` | - | 0 |
 | 5 | `sleep` | ticks | 0, or `-EINVAL` for 0 or more than 360000 |
 
-`write` only supports fd 1 (console), len <= 4096. `info` fields: ABI version,
+`write` supports fd 1 (console), len <= 4096. `read` supports fd 0 (blocking
+console input) and open files. `spawn` reads a NULL-terminated argv/envp array
+of user pointers (8 args, 8 env entries, 128 bytes per string, 1024 combined)
+and returns the child pid; `proclist` copies up to `max` entries of
+`{pid, parent, state, name[16]}`. `info` fields: ABI version,
 kernel version, total/free memory pages, CPU count (1, only the BSP runs),
 tick rate, uptime ticks, page size.
 
@@ -114,6 +118,8 @@ prints a diagnostic and kills the process instead of panicking.
 | 15 | `rename` | src_path, dst_path | 0 |
 | 16 | `truncate` | path, size | 0 |
 | 17 | `wait` | pid, status_ptr | child pid |
+| 18 | `spawn` | path, argv, envp | child pid |
+| 19 | `proclist` | zx_procinfo_t *, max | entry count |
 
 `SYS_WRITE` (2) serves fd 1 (console) and open file descriptors.
 

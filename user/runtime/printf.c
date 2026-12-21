@@ -92,6 +92,22 @@ int vsnprintf(char *buf, size_t size, const char *fmt, va_list ap)
             width = width * 10 + (*p - '0');
             p++;
         }
+        int long_arg = 0;
+        if (*p == 'l') {
+            long_arg = 1;
+            p++;
+            if (*p == 'l') {
+                p++;
+            }
+        } else if (*p == 'z' || *p == 'j' || *p == 't') {
+            long_arg = 1;
+            p++;
+        } else if (*p == 'h') {
+            p++;
+            if (*p == 'h') {
+                p++;
+            }
+        }
         switch (*p) {
         case 's': {
             const char *v = va_arg(ap, const char *);
@@ -105,14 +121,14 @@ int vsnprintf(char *buf, size_t size, const char *fmt, va_list ap)
         }
         case 'd':
         case 'i': {
-            long v = (long)va_arg(ap, int);
+            long v = long_arg ? va_arg(ap, long) : (long)va_arg(ap, int);
             char nb[32];
             itoa(v, nb, 10);
             emit_padded(&s, nb, width, zero, left, 1);
             break;
         }
         case 'u': {
-            unsigned long v = (unsigned long)va_arg(ap, unsigned int);
+            unsigned long v = long_arg ? va_arg(ap, unsigned long) : (unsigned long)va_arg(ap, unsigned int);
             char nb[32];
             utoa(v, nb, 10);
             emit_padded(&s, nb, width, zero, left, 1);
@@ -120,7 +136,7 @@ int vsnprintf(char *buf, size_t size, const char *fmt, va_list ap)
         }
         case 'x':
         case 'X': {
-            unsigned long v = (unsigned long)va_arg(ap, unsigned int);
+            unsigned long v = long_arg ? va_arg(ap, unsigned long) : (unsigned long)va_arg(ap, unsigned int);
             emit_hex(&s, v, *p == 'X', 0, width, zero);
             break;
         }

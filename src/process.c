@@ -19,6 +19,7 @@
 
 static process_t g_processes[PROCESS_MAX];
 static uint32_t  g_next_pid = 1;
+static uint32_t  g_last_spawn_pid;
 static uint64_t  g_created;
 static uint64_t  g_exited;
 static uint64_t  g_switches;
@@ -444,6 +445,11 @@ int process_wait(int64_t pid, uint64_t *status_out, uint32_t *child_pid_out)
     }
 }
 
+uint32_t process_last_spawn_pid(void)
+{
+    return g_last_spawn_pid;
+}
+
 uint32_t process_children(uint32_t parent_pid)
 {
     uint32_t n = 0;
@@ -683,6 +689,7 @@ static bool process_spawn_image(const char *name, const void *elf, size_t size,
         return false;
     }
     p->state = PROCESS_READY;
+    g_last_spawn_pid = p->pid;
     irq_restore(flags);
     return true;
 }

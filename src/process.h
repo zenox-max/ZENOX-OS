@@ -103,6 +103,7 @@ void process_mark_exited(process_t *p, uint64_t status);
  * Returns VFS_OK with *status_out / *child_pid_out, or VFS_ECHILD / VFS_ENOMEM. */
 int  process_wait(int64_t pid, uint64_t *status_out, uint32_t *child_pid_out);
 uint32_t process_children(uint32_t parent_pid);
+uint32_t process_last_spawn_pid(void);
 uint32_t process_exit_record_count(void);
 const process_exit_record_t *process_exit_record(uint32_t index);
 

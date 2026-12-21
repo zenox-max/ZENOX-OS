@@ -71,6 +71,8 @@ enum {
     SYS_RENAME = 15,
     SYS_TRUNCATE = 16,
     SYS_WAIT   = 17,
+    SYS_SPAWN  = 18,
+    SYS_PROCLIST = 19,
     SYS_COUNT
 };
 
@@ -88,6 +90,14 @@ typedef struct {
     uint32_t name_len;
     char     name[56];
 } zx_dirent_t;
+
+/* Process list entry (SYS_PROCLIST); name is PROCESS_NAME_MAX = 16 bytes. */
+typedef struct {
+    uint32_t pid;
+    uint32_t parent;
+    uint32_t state;
+    char     name[16];
+} zx_procinfo_t;
 
 enum {
     SYSINFO_ABI_VERSION = 0,

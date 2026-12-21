@@ -138,6 +138,28 @@ long zx_rename(const char *old_path, const char *new_path)
     return zx_syscall(ZX_SYS_RENAME, (long)(zx_u64)old_path, (long)(zx_u64)new_path, 0, 0, 0, 0);
 }
 
+long zx_spawn(const char *path, char *const argv[], char *const envp[])
+{
+    if (path == 0) {
+        return -ZX_EINVAL;
+    }
+    return zx_syscall(ZX_SYS_SPAWN, (long)(zx_u64)path, (long)(zx_u64)argv,
+                      (long)(zx_u64)envp, 0, 0, 0);
+}
+
+long zx_proclist(zx_procinfo_t *buf, zx_u64 max)
+{
+    if (buf == 0 || max == 0) {
+        return -ZX_EINVAL;
+    }
+    return zx_syscall(ZX_SYS_PROCLIST, (long)(zx_u64)buf, (long)max, 0, 0, 0, 0);
+}
+
+long zx_info(zx_u64 field)
+{
+    return zx_syscall(ZX_SYS_INFO, (long)field, 0, 0, 0, 0, 0);
+}
+
 long zx_truncate(const char *path, zx_u64 size)
 {
     if (path == 0) {

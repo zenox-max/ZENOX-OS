@@ -11,6 +11,7 @@
 #include "version.h"
 #include "vfs.h"
 #include "fd.h"
+#include "console_input.h"
 
 extern void syscall_entry(void);
 
@@ -219,6 +220,30 @@ static uint64_t sys_read(uint64_t fd, uint64_t buf, uint64_t len,
                          uint64_t a4, uint64_t a5, uint64_t a6)
 {
     (void)a4; (void)a5; (void)a6;
+    if (fd == 0) {
+        /* Console input: blocking, one or more characters. */
+        if (buf == 0) {
+            return (uint64_t)ZX_ERR(ZX_EINVAL);
+        }
+        if (len == 0) {
+            return 0;
+        }
+        if (len > 256) {
+            len = 256;
+        }
+        if (!user_range_valid(buf, 1, true)) {
+            return (uint64_t)ZX_ERR(ZX_EFAULT);
+        }
+        char kbuf[256];
+        int n = console_input_read(kbuf, (size_t)len);
+        if (n <= 0) {
+            return 0;
+        }
+        if (!copy_to_user(buf, kbuf, (size_t)n)) {
+            return (uint64_t)ZX_ERR(ZX_EFAULT);
+        }
+        return (uint64_t)n;
+    }
     vfs_file_t *f = fd_get(&process_current()->fds, (uint32_t)fd);
     if (f == NULL) {
         return (uint64_t)ZX_ERR(ZX_EBADF);
@@ -364,6 +389,100 @@ static uint64_t sys_truncate(uint64_t path, uint64_t size, uint64_t a3,
         return zx_error(rc);
     }
     return zx_error(vfs_truncate(kpath, size));
+}
+
+static uint64_t sys_spawn(uint64_t path, uint64_t uargv, uint64_t uenvp,
+                          uint64_t a4, uint64_t a5, uint64_t a6)
+{
+    (void)a4; (void)a5; (void)a6;
+    char kpath[VFS_PATH_MAX];
+    int rc = copy_user_string(path, kpath, sizeof(kpath));
+    if (rc != VFS_OK) {
+        return zx_error(rc);
+    }
+
+    /* Flat buffers with explicit offsets: see the arg ABI in docs/syscalls.md. */
+    char argbuf[PROCESS_ARG_MAX * PROCESS_ARG_STR_MAX];
+    const char *kargv[PROCESS_ARG_MAX];
+    uint32_t argc = 0;
+    if (uargv != 0) {
+        for (; argc < PROCESS_ARG_MAX; argc++) {
+            uint64_t ptr = 0;
+            if (!copy_from_user(&ptr, uargv + (uint64_t)argc * 8u, 8u)) {
+                return (uint64_t)ZX_ERR(ZX_EFAULT);
+            }
+            if (ptr == 0) {
+                break;
+            }
+            char *slot = argbuf + (uint64_t)argc * PROCESS_ARG_STR_MAX;
+            if (copy_user_string(ptr, slot, PROCESS_ARG_STR_MAX) != VFS_OK) {
+                return (uint64_t)ZX_ERR(ZX_EFAULT);
+            }
+            kargv[argc] = slot;
+        }
+    }
+    char envbuf[PROCESS_ENV_MAX * PROCESS_ARG_STR_MAX];
+    const char *kenv[PROCESS_ENV_MAX];
+    uint32_t envc = 0;
+    if (uenvp != 0) {
+        for (; envc < PROCESS_ENV_MAX; envc++) {
+            uint64_t ptr = 0;
+            if (!copy_from_user(&ptr, uenvp + (uint64_t)envc * 8u, 8u)) {
+                return (uint64_t)ZX_ERR(ZX_EFAULT);
+            }
+            if (ptr == 0) {
+                break;
+            }
+            char *slot = envbuf + (uint64_t)envc * PROCESS_ARG_STR_MAX;
+            if (copy_user_string(ptr, slot, PROCESS_ARG_STR_MAX) != VFS_OK) {
+                return (uint64_t)ZX_ERR(ZX_EFAULT);
+            }
+            kenv[envc] = slot;
+        }
+    }
+
+    const uint64_t flags = irq_save();
+    rc = process_spawn_path_args(kpath, "child", argc, kargv, envc, kenv, NULL);
+    const uint32_t pid = process_last_spawn_pid();
+    irq_restore(flags);
+    if (rc != VFS_OK) {
+        return zx_error(rc);
+    }
+    return pid;
+}
+
+static uint64_t sys_proclist(uint64_t ubuf, uint64_t max, uint64_t a3,
+                             uint64_t a4, uint64_t a5, uint64_t a6)
+{
+    (void)a3; (void)a4; (void)a5; (void)a6;
+    if (max == 0 || max > PROCESS_MAX) {
+        max = PROCESS_MAX;
+    }
+    zx_procinfo_t list[PROCESS_MAX];
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < PROCESS_MAX; i++) {
+        const process_t *p = process_at(i);
+        if (p->state == PROCESS_UNUSED) {
+            continue;
+        }
+        list[n].pid = p->pid;
+        list[n].parent = p->parent_pid;
+        list[n].state = (uint32_t)p->state;
+        strncpy(list[n].name, p->name, sizeof(list[n].name) - 1);
+        list[n].name[sizeof(list[n].name) - 1] = '\0';
+        n++;
+    }
+    if (n == 0) {
+        return 0;
+    }
+    const uint64_t bytes = (uint64_t)n * sizeof(zx_procinfo_t);
+    if (!user_range_valid(ubuf, bytes, true)) {
+        return (uint64_t)ZX_ERR(ZX_EFAULT);
+    }
+    if (!copy_to_user(ubuf, list, (size_t)bytes)) {
+        return (uint64_t)ZX_ERR(ZX_EFAULT);
+    }
+    return n;
 }
 
 static uint64_t sys_wait(uint64_t pid, uint64_t status_ptr, uint64_t a3,
@@ -537,4 +656,6 @@ void syscall_init(void)
     syscall_register(SYS_RENAME, "rename", sys_rename);
     syscall_register(SYS_TRUNCATE, "truncate", sys_truncate);
     syscall_register(SYS_WAIT,   "wait",   sys_wait);
+    syscall_register(SYS_SPAWN,  "spawn",  sys_spawn);
+    syscall_register(SYS_PROCLIST, "proclist", sys_proclist);
 }

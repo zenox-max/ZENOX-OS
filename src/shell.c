@@ -699,7 +699,8 @@ static int cmd_procs(int argc, char **argv)
             continue;
         }
         kprintf("  %3u  %-16s  %-8s   %p  %llu\n", (unsigned)p->pid, p->name,
-                p->state == PROCESS_RUNNING ? "running" : "ready",
+                p->state == PROCESS_NEW ? "new" : p->state == PROCESS_READY ? "ready" :
+                p->state == PROCESS_RUNNING ? "running" : p->state == PROCESS_BLOCKED ? "blocked" : "exited",
                 (void *)(uintptr_t)p->pml4, (unsigned long long)p->mapped_pages);
     }
     kprintf("  %llu created, %llu exited, %llu address-space switches\n",
@@ -4400,6 +4401,180 @@ static void test_vfs_exec(void)
     }
     test_report(fails == 0, "ELF execution from VFS", detail);
 }
+static uint32_t newest_child(uint32_t parent_pid)
+{
+    uint32_t best = 0;
+    for (uint32_t i = 1; i < PROCESS_MAX; i++) {
+        const process_t *c = process_at(i);
+        if (c->state != PROCESS_UNUSED && c->parent_pid == parent_pid && c->pid > best) {
+            best = c->pid;
+        }
+    }
+    return best;
+}
+
+static void test_process_lifecycle(void)
+{
+    const size_t elf_size = (size_t)(user_elf_end - user_elf_start);
+    unsigned fails = 0;
+    mem_stats_t m0, m1;
+    uint64_t status = 0;
+    uint32_t child = 0;
+
+    wait_threads_idle();
+    pmm_stats(&m0);
+
+    process_t *parent = process_create("life-parent");
+    if (parent == NULL || !process_enter(parent)) {
+        test_report(false, "process lifecycle + wait", "cannot create/enter the parent process");
+        return;
+    }
+    const uint32_t ppid = parent->pid;
+
+    /* Blocking wait: the child sleeps before exiting. */
+    if (!process_spawn_user("kid-sleep", user_elf_start, elf_size, 8, 0, NULL)) {
+        fails |= 1u << 0;
+    } else {
+        const uint32_t kid = newest_child(ppid);
+        if (kid == 0 || process_wait((int64_t)kid, &status, &child) != VFS_OK) {
+            fails |= 1u << 0;
+        } else if (child != kid || status != kid) {
+            fails |= 1u << 0;
+        }
+    }
+
+    /* Wait after the child has already exited. */
+    if (!process_spawn_user("kid-fast", user_elf_start, elf_size, 5, 0, NULL)) {
+        fails |= 1u << 1;
+    } else {
+        const uint32_t kid = newest_child(ppid);
+        thread_sleep(2);
+        if (process_wait((int64_t)kid, &status, &child) != VFS_OK || child != kid || status != kid) {
+            fails |= 1u << 1;
+        }
+    }
+
+    /* Multiple children, wait-any three times. */
+    for (int i = 0; i < 3; i++) {
+        if (!process_spawn_user("kid-multi", user_elf_start, elf_size, i == 1 ? 8 : 5, 0, NULL)) {
+            fails |= 1u << 2;
+        }
+    }
+    for (int i = 0; i < 3; i++) {
+        if (process_wait((int64_t)~0ull, &status, &child) != VFS_OK) {
+            fails |= 1u << 2;
+        }
+    }
+
+    /* A faulted child reports the fault-marked status. */
+    if (!process_spawn_user("kid-fault", user_elf_start, elf_size, 1, 0, NULL)) {
+        fails |= 1u << 3;
+    } else {
+        const uint32_t kid = newest_child(ppid);
+        if (process_wait((int64_t)kid, &status, &child) != VFS_OK ||
+            (status & 0x8000000000000000ull) == 0) {
+            fails |= 1u << 3;
+        }
+    }
+
+    /* Invalid waits. */
+    if (process_wait(9999, &status, &child) != VFS_ECHILD) fails |= 1u << 4;
+    if (process_wait((int64_t)ppid, &status, &child) != VFS_EINVAL) fails |= 1u << 4;
+
+    /* Repeated spawn/wait cycles. */
+    for (int i = 0; i < 10; i++) {
+        if (!process_spawn_user("kid-cycle", user_elf_start, elf_size, 5, 0, NULL)) {
+            fails |= 1u << 5;
+            break;
+        }
+        const uint32_t kid = newest_child(ppid);
+        if (process_wait((int64_t)kid, &status, &child) != VFS_OK) {
+            fails |= 1u << 5;
+            break;
+        }
+    }
+
+    /* SYS_WAIT through the dispatcher with a real user status page. */
+    if (!process_map_page(parent, PAGING_USER_BASE, PTE_WRITE | PTE_NX)) {
+        fails |= 1u << 6;
+    } else {
+        if (!process_spawn_user("kid-sys", user_elf_start, elf_size, 5, 0, NULL)) {
+            fails |= 1u << 6;
+        } else {
+            const uint32_t kid = newest_child(ppid);
+            const int64_t rc = (int64_t)syscall_dispatch(SYS_WAIT, kid, PAGING_USER_BASE, 0, 0, 0, 0);
+            uint64_t got = 0;
+            read_process_va(parent, PAGING_USER_BASE, &got, sizeof(got));
+            if (rc != (int64_t)kid || got != kid) fails |= 1u << 6;
+        }
+        if ((int64_t)syscall_dispatch(SYS_WAIT, 9999, PAGING_USER_BASE, 0, 0, 0, 0) != ZX_ERR(ZX_ECHILD)) {
+            fails |= 1u << 6;
+        }
+    }
+
+    /* Parent exit while a child is still running: the child is orphaned and
+     * must be reclaimed without leaking. */
+    process_t *parent2 = process_create("life-parent2");
+    if (parent2 == NULL || !process_enter(parent2)) {
+        fails |= 1u << 7;
+    } else {
+        uint64_t canary = 0;
+        if (!process_spawn_user("kid-orphan", user_elf_start, elf_size, 4, 0, &canary)) {
+            fails |= 1u << 7;
+        }
+        const uint32_t orphan = newest_child(parent2->pid);
+        process_enter(process_kernel());
+        if (!process_exit(parent2)) fails |= 1u << 7;
+        process_t *oc = find_process(orphan);
+        if (oc == NULL || !write_canary(oc, SPIN_STOP_MAGIC)) fails |= 1u << 7;
+    }
+
+    /* Table exhaustion: hold every slot, the next spawn must fail cleanly. */
+    process_t *parent3 = process_create("life-parent3");
+    uint32_t held[PROCESS_MAX];
+    uint32_t held_count = 0;
+    if (parent3 == NULL || !process_enter(parent3)) {
+        fails |= 1u << 8;
+    } else {
+        for (uint32_t i = 0; i < PROCESS_MAX; i++) {
+            if (!process_spawn_user("kid-hold", user_elf_start, elf_size, 4, 0, NULL)) {
+                break;
+            }
+            held[held_count++] = newest_child(parent3->pid);
+        }
+        if (held_count == 0 || process_spawn_user("kid-over", user_elf_start, elf_size, 4, 0, NULL)) {
+            fails |= 1u << 8;
+        }
+        for (uint32_t i = 0; i < held_count; i++) {
+            process_t *c = find_process(held[i]);
+            if (c) (void)write_canary(c, SPIN_STOP_MAGIC);
+        }
+        for (uint32_t i = 0; i < held_count; i++) {
+            if (process_wait((int64_t)held[i], &status, &child) != VFS_OK) fails |= 1u << 8;
+        }
+        process_enter(process_kernel());
+        process_exit(parent3);
+    }
+
+    process_enter(process_kernel());
+    process_exit(parent);
+
+    /* Everything returns to baseline: no leaked PCBs, threads, fds or heap. */
+    wait_threads_idle();
+    pmm_stats(&m1);
+    if (process_count() != 1) fails |= 1u << 9;
+    if (m1.heap_live_allocs != m0.heap_live_allocs) fails |= 1u << 9;
+    if (vfs_open_files() != 0) fails |= 1u << 9;
+
+    char detail[190];
+    if (fails == 0) {
+        ksnprintf(detail, sizeof(detail),
+                  "parent/child, blocking + post-exit wait, wait-any, fault status, invalid waits, 10 cycles, orphan child, table exhaustion, zero leaks");
+    } else {
+        ksnprintf(detail, sizeof(detail), "failure bitmask 0x%x", fails);
+    }
+    test_report(fails == 0, "process lifecycle + wait", detail);
+}
 static int cmd_selftest(int argc, char **argv)
 {
     (void)argc;
@@ -4456,6 +4631,7 @@ static int cmd_selftest(int argc, char **argv)
     test_vfs_hardening();
     test_fs_stress();
     test_vfs_exec();
+    test_process_lifecycle();
 
     int cpp_failures = cpp_selftest();
     char cpp_detail[64];

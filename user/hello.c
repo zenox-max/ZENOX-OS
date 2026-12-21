@@ -105,6 +105,10 @@ __attribute__((noreturn)) void _start(i64 mode, u64 probe, u64 aux)
     if (mode == 5) {
         zx_exit(zx_getpid());
     }
+    if (mode == 8) {
+        (void)zx_syscall3(5, 2, 0, 0); /* sleep two ticks, then exit */
+        zx_exit(zx_getpid());
+    }
     if (mode == 6) {
         if (zx_syscall3(999, 0, 0, 0) != -38) { /* -ENOSYS */
             zx_exit(1);

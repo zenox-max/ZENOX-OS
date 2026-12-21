@@ -276,6 +276,7 @@ void isr_dispatch(interrupt_frame_t *frame)
                     (void *)(uintptr_t)read_cr3(), (unsigned)p->pid);
             if (p != process_kernel()) {
                 process_record_exit(p, 0x8000000000000000ull | frame->vector);
+                process_mark_exited(p, 0x8000000000000000ull | frame->vector);
             }
             thread_exit();
         }

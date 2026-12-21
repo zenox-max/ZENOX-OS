@@ -113,6 +113,7 @@ prints a diagnostic and kills the process instead of panicking.
 | 14 | `rmdir` | path | 0 |
 | 15 | `rename` | src_path, dst_path | 0 |
 | 16 | `truncate` | path, size | 0 |
+| 17 | `wait` | pid, status_ptr | child pid |
 
 `SYS_WRITE` (2) serves fd 1 (console) and open file descriptors.
 
@@ -130,7 +131,7 @@ typedef struct { uint64_t ino; uint32_t mode, name_len; char name[56]; } zx_dire
 `[0, size]`; overflow is rejected.
 
 Error codes: `EPERM, ENOENT, EIO, EBADF, ENOMEM, EBUSY, ENOTDIR, EEXIST, EXDEV, EMFILE,
-ENOSPC, EINVAL, EFAULT, ENOSYS, ENOTEMPTY`.
+ENOSPC, EINVAL, EFAULT, ENOSYS, ENOTEMPTY, ECHILD`.
 
 Descriptors: 0-2 are reserved standard streams (only 1 is backed), files are
 allocated from 3 upward in a per-process table of `FD_MAX = 16` entries, reusing

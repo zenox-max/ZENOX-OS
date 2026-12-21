@@ -30,6 +30,7 @@ extern "C" {
 #define ZX_ENOENT    2
 #define ZX_EIO       5
 #define ZX_EBADF     9
+#define ZX_ECHILD   10
 #define ZX_ENOMEM   12
 #define ZX_EBUSY    16
 #define ZX_EEXIST   17
@@ -40,6 +41,7 @@ extern "C" {
 #define ZX_ENOSPC   28
 #define ZX_ENOTEMPTY 39
 #define ZX_EBADF     9
+#define ZX_ECHILD   10
 #define ZX_EFAULT   14
 #define ZX_EINVAL   22
 #define ZX_ENOSYS   38
@@ -68,6 +70,7 @@ enum {
     SYS_RMDIR  = 14,
     SYS_RENAME = 15,
     SYS_TRUNCATE = 16,
+    SYS_WAIT   = 17,
     SYS_COUNT
 };
 

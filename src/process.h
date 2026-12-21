@@ -4,6 +4,7 @@
 #include <stddef.h>
 #include "paging.h"
 #include "fd.h"
+#include "thread.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -13,11 +14,16 @@ extern "C" {
 #define PROCESS_NAME_MAX  16
 #define USER_STACK_PAGES  4
 
+/* Lifecycle states. UNUSED is the only state a slot can leave; EXITED is a
+ * zombie that keeps its pid/status until its parent waits (or it is orphaned
+ * and auto-reaped). "REAPED" is the transition back to UNUSED. */
 typedef enum {
     PROCESS_UNUSED = 0,
+    PROCESS_NEW,
     PROCESS_READY,
     PROCESS_RUNNING,
-    PROCESS_TERMINATED
+    PROCESS_BLOCKED,
+    PROCESS_EXITED
 } process_state_t;
 
 typedef struct process {
@@ -34,6 +40,9 @@ typedef struct process {
     uint64_t aux;           /* user program third argument                    */
     int64_t  exit_status;
     uint32_t exit_valid;
+    uint32_t parent_pid;
+    bool     reaped;          /* resources released, zombie still present */
+    wait_queue_t waiters;     /* parent(s) waiting for termination */
     fd_table_t fds;
 } process_t;
 
@@ -68,6 +77,12 @@ int  process_spawn_path(const char *path, const char *name, uint64_t mode,
                         uint64_t probe, uint64_t *canary_out);
 
 void process_record_exit(process_t *p, uint64_t status);
+/* Records the exit status and wakes waiters (called on the exiting thread). */
+void process_mark_exited(process_t *p, uint64_t status);
+/* Waits for a child (pid, or ~0 for any) and reaps its zombie slot.
+ * Returns VFS_OK with *status_out / *child_pid_out, or VFS_ECHILD / VFS_ENOMEM. */
+int  process_wait(int64_t pid, uint64_t *status_out, uint32_t *child_pid_out);
+uint32_t process_children(uint32_t parent_pid);
 uint32_t process_exit_record_count(void);
 const process_exit_record_t *process_exit_record(uint32_t index);
 

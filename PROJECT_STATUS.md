@@ -231,10 +231,28 @@ Last updated: 2026-12-20
   PMM free-page count unchanged (62607 -> 62607) and no processes or files
   open. Same-image reboot persistence still passes with init loaded from VFS.
 
+## M6.2 summary
+
+- **Lifecycle states**: `NEW -> READY -> RUNNING <-> BLOCKED`, `RUNNING ->
+  EXITED -> UNUSED` (reaped), with invalid transitions rejected.
+- **Parent/child tracking**: monotonic (never reused) pids, `parent_pid` in
+  the PCB, zombies retaining pid/status, orphan reparenting to pid 0 with
+  automatic reclamation.
+- **Wait**: `SYS_WAIT = 17` blocks the parent on the child's wait queue (atomic
+  test-and-block), returns the child pid and status, `-ECHILD`/`-EINVAL`/
+  `-EFAULT` for invalid waits, and a reaped child cannot be waited on again.
+- **Resource ownership**: address space and page tables are released by the
+  scheduler reaper only after the thread switched away; fds/VFS references,
+  stacks, TCBs and PCB slots each have one documented release point.
+- **Tests**: blocking and post-exit waits, wait-any, multiple children,
+  fault-marked status, invalid waits, 10 cycles, parent exit with a live child,
+  table exhaustion, and a zero-leak baseline check. Documented in
+  `docs/process-lifecycle.md`.
+
 ## Build status
 
 - `.\build.ps1` - **passing**. Produces
-  `build/esp/EFI/BOOT/BOOTX64.EFI` (210,432 bytes, PE32+, EFI application,
+  `build/esp/EFI/BOOT/BOOTX64.EFI` (216,064 bytes, PE32+, EFI application,
   entry `efi_entry`), `build/user/hello.elf` (13,040 bytes),
   `build/user/init.elf` (9,112 bytes) and `build/zenox.iso` (8,624,128 bytes).
 - Toolchain: Clang 23.1.7, NASM 3.02, lld-link 23.1.7, QEMU 11.2.0, Python 3.15.
@@ -243,14 +261,14 @@ Last updated: 2026-12-20
 
 | Configuration | Result |
 |---|---|
-| ESP, 256 MiB | **24/24 boot checks**, 45/45 self-tests |
-| ISO, 256 MiB | **24/24 boot checks**, 45/45 self-tests |
-| ESP, 2048 MiB | **24/24 boot checks**, 45/45 self-tests |
-| ESP, 5120 MiB (RAM above 4 GiB) | **24/24 boot checks**, 45/45 self-tests |
-| ESP, `-smp 2` | **24/24 boot checks**, 45/45 self-tests |
-| ESP, `-cpu max` | **24/24 boot checks**, 45/45 self-tests |
+| ESP, 256 MiB | **24/24 boot checks**, 46/46 self-tests |
+| ISO, 256 MiB | **24/24 boot checks**, 46/46 self-tests |
+| ESP, 2048 MiB | **24/24 boot checks**, 46/46 self-tests |
+| ESP, 5120 MiB (RAM above 4 GiB) | **24/24 boot checks**, 46/46 self-tests |
+| ESP, `-smp 2` | **24/24 boot checks**, 46/46 self-tests |
+| ESP, `-cpu max` | **24/24 boot checks**, 46/46 self-tests |
 
-The 45 kernel self-test suites include strings, framebuffer, PMM, heap
+The 46 kernel self-test suites include strings, framebuffer, PMM, heap
 (slab/large/aligned/free/reuse/double-free), IDT (256 gates), timer rate
 accuracy (APIC vs PIT), RTC, CPUID/TSC, COM1/i8042, paging, protection and
 fault recovery, ACPI, APIC + vector registry, SMP topology, kernel threads,
@@ -262,7 +280,7 @@ lifecycle stress, concurrency soak, block storage + virtio-blk, partition tables
 file descriptors + file syscalls, file lifecycle + ENOSPC + fd limits, block flush +
 write ordering, directories (mkdir + extension), unlink + rmdir, rename (file + directory), arbitrary truncation, long file names (write path),
 filesystem integrity checker, VFS hardening, filesystem stress + integrity,
-ELF execution from VFS, and the C++ runtime.
+ELF execution from VFS, process lifecycle + wait, and the C++ runtime.
 
 ## Verified limitations
 

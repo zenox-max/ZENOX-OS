@@ -29,6 +29,7 @@ extern "C" {
 #define VFS_EEXIST     (-12)
 #define VFS_EXDEV      (-13)
 #define VFS_ENOEXEC    (-14)
+#define VFS_ECHILD     (-15)
 
 #define VFS_MODE_DIR  0x4000u
 #define VFS_MODE_FILE 0x8000u

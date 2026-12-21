@@ -107,6 +107,13 @@ The `process isolation` self-test:
 - Verifies the PMM free-page count returns to its baseline after both
   processes are destroyed.
 
+## Lifecycle (M6.2)
+
+Processes now have formal lifecycle states (NEW/READY/RUNNING/BLOCKED/EXITED),
+parent-child links, zombies that keep their pid and exit status, a blocking
+`SYS_WAIT` and orphan reparenting. See `docs/process-lifecycle.md` for the
+state machine, resource ownership and invariants.
+
 ## Known limitations
 
 - No user mode yet: a ring-0 kernel thread can still access every address

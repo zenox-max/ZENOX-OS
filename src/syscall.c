@@ -91,6 +91,7 @@ static uint64_t sys_exit(uint64_t status, uint64_t a2, uint64_t a3,
     process_t *p = process_current();
     if (p != process_kernel()) {
         process_record_exit(p, status);
+        process_mark_exited(p, status);
     }
     g_last_exit_status = status;
     g_exit_count++;
@@ -110,6 +111,7 @@ static uint64_t zx_error(int vfs_err)
     case VFS_EBUSY:     return (uint64_t)ZX_ERR(ZX_EBUSY);
     case VFS_ENOSPC:    return (uint64_t)ZX_ERR(ZX_ENOSPC);
     case VFS_EFAULT:    return (uint64_t)ZX_ERR(ZX_EFAULT);
+    case VFS_ECHILD:    return (uint64_t)ZX_ERR(ZX_ECHILD);
     case VFS_EEXIST:    return (uint64_t)ZX_ERR(ZX_EEXIST);
     case VFS_EXDEV:     return (uint64_t)ZX_ERR(ZX_EXDEV);
     case VFS_ENOEXEC:   return (uint64_t)ZX_ERR(ZX_ENOEXEC);
@@ -364,6 +366,25 @@ static uint64_t sys_truncate(uint64_t path, uint64_t size, uint64_t a3,
     return zx_error(vfs_truncate(kpath, size));
 }
 
+static uint64_t sys_wait(uint64_t pid, uint64_t status_ptr, uint64_t a3,
+                         uint64_t a4, uint64_t a5, uint64_t a6)
+{
+    (void)a3; (void)a4; (void)a5; (void)a6;
+    if (status_ptr != 0 && !user_range_valid(status_ptr, sizeof(uint64_t), true)) {
+        return (uint64_t)ZX_ERR(ZX_EFAULT);
+    }
+    uint64_t status = 0;
+    uint32_t child = 0;
+    int rc = process_wait((int64_t)pid, &status, &child);
+    if (rc != VFS_OK) {
+        return zx_error(rc);
+    }
+    if (status_ptr != 0 && !copy_to_user(status_ptr, &status, sizeof(status))) {
+        return (uint64_t)ZX_ERR(ZX_EFAULT);
+    }
+    return child;
+}
+
 static uint64_t sys_mkdir(uint64_t path, uint64_t mode, uint64_t a3,
                           uint64_t a4, uint64_t a5, uint64_t a6)
 {
@@ -515,4 +536,5 @@ void syscall_init(void)
     syscall_register(SYS_RMDIR,  "rmdir",  sys_rmdir);
     syscall_register(SYS_RENAME, "rename", sys_rename);
     syscall_register(SYS_TRUNCATE, "truncate", sys_truncate);
+    syscall_register(SYS_WAIT,   "wait",   sys_wait);
 }

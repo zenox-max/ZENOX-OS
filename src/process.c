@@ -89,7 +89,7 @@ process_t *process_create(const char *name)
     }
     if (p == NULL) {
         irq_restore(flags);
-        return NULL;
+        return NULL; /* table exhausted */
     }
 
     uint64_t pml4 = 0;
@@ -99,10 +99,12 @@ process_t *process_create(const char *name)
     }
 
     memset(p, 0, sizeof(*p));
-    p->pid = g_next_pid++;
+    p->pid = g_next_pid++; /* never reused: the zombie keeps its pid */
     strncpy(p->name, name, PROCESS_NAME_MAX - 1);
-    p->state = PROCESS_READY;
+    p->state = PROCESS_NEW;
     p->pml4 = pml4;
+    p->parent_pid = process_current() ? process_current()->pid : 0;
+    wait_queue_init(&p->waiters);
     fd_table_init(&p->fds);
     g_created++;
     irq_restore(flags);
@@ -132,7 +134,8 @@ bool process_map_page(process_t *p, uint64_t va, uint64_t flags)
 
 bool process_enter(process_t *p)
 {
-    if (p == NULL || p->state == PROCESS_UNUSED || p->pml4 == 0) {
+    if (p == NULL || p->state == PROCESS_UNUSED || p->pml4 == 0 ||
+        p->state == PROCESS_EXITED) {
         return false;
     }
     const uint64_t flags = irq_save();
@@ -151,24 +154,62 @@ bool process_enter(process_t *p)
     return true;
 }
 
+static void process_clear_slot(process_t *p);
+
+/* Moves a dying process's children to the kernel process (pid 0) and drops
+ * orphan zombies that nobody can wait for. */
+static void process_reparent_children(uint32_t pid)
+{
+    for (uint32_t i = 1; i < PROCESS_MAX; i++) {
+        process_t *c = &g_processes[i];
+        if (c->state == PROCESS_UNUSED || c->parent_pid != pid) {
+            continue;
+        }
+        c->parent_pid = 0;
+        if (c->state == PROCESS_EXITED && c->reaped) {
+            process_clear_slot(c);
+        }
+    }
+}
+
+static void process_clear_slot(process_t *p)
+{
+    if (p == NULL || p == &g_processes[0]) {
+        return;
+    }
+    const uint32_t pid = p->pid;
+    process_reparent_children(pid);
+    memset(p, 0, sizeof(*p));
+}
+
+/* Immediate destruction of a process that is not (and will not be) waited
+ * for. Used for spawn failures and by the kernel address-space tests. */
 void process_destroy(process_t *p)
 {
-    if (p == NULL || p == &g_processes[0] || p->pml4 == 0) {
+    if (p == NULL || p == &g_processes[0] || p->state == PROCESS_UNUSED) {
         return;
     }
     fd_close_all(&p->fds);
-    paging_destroy_address_space(p->pml4);
-    memset(p, 0, sizeof(*p));
+    if (p->pml4 != 0) {
+        paging_destroy_address_space(p->pml4);
+        p->pml4 = 0;
+    }
+    wait_queue_wake_all(&p->waiters);
+    process_clear_slot(p);
     g_exited++;
 }
 
 bool process_exit(process_t *p)
 {
-    if (p == NULL || p == process_kernel() || p->state == PROCESS_UNUSED || p->pml4 == 0) {
+    if (p == NULL || p == process_kernel() || p->state == PROCESS_UNUSED) {
         return false;
     }
     const uint64_t flags = irq_save();
-    if (thread_address_space() == p->pml4) {
+    if (p->state == PROCESS_BLOCKED) {
+        irq_restore(flags);
+        return false; /* a blocked thread must not have its context pulled away */
+    }
+    if (p->pml4 != 0 && thread_address_space() == p->pml4) {
         process_enter(process_kernel());
     }
     process_destroy(p);
@@ -176,22 +217,41 @@ bool process_exit(process_t *p)
     return true;
 }
 
+/* Called by the scheduler after the dead thread has switched away: releases
+ * the process's resources but keeps the zombie bookkeeping for its parent. */
 void process_reap(process_t *p)
 {
-    if (p == NULL || p == &g_processes[0] || p->pml4 == 0) {
+    if (p == NULL || p == &g_processes[0] || p->state == PROCESS_UNUSED || p->reaped) {
         return;
     }
-    /* Never tear down an address space that is still active. */
-    if (p->pml4 == thread_address_space()) {
-        return;
-    }
-    for (uint32_t i = 0; i < THREAD_MAX; i++) {
-        const thread_t *t = thread_at(i);
-        if (t && t->state != THREAD_UNUSED && t->cr3 == p->pml4) {
+    if (p->pml4 != 0) {
+        /* Never tear down an address space that is still active. */
+        if (p->pml4 == thread_address_space()) {
             return;
         }
+        for (uint32_t i = 0; i < THREAD_MAX; i++) {
+            const thread_t *t = thread_at(i);
+            if (t && t->state != THREAD_UNUSED && t->cr3 == p->pml4) {
+                return;
+            }
+        }
+        fd_close_all(&p->fds);
+        paging_destroy_address_space(p->pml4);
+        p->pml4 = 0;
+        p->mapped_pages = 0;
     }
-    process_destroy(p);
+    if (p->state != PROCESS_EXITED) {
+        p->state = PROCESS_EXITED;
+        if (!p->exit_valid) {
+            p->exit_valid = 1;
+            p->exit_status = 0;
+        }
+    }
+    p->reaped = true;
+    wait_queue_wake_all(&p->waiters);
+    if (p->parent_pid == 0) {
+        process_clear_slot(p); /* no parent will ever wait: drop it now */
+    }
 }
 
 void process_stats(uint64_t *created, uint64_t *exited, uint64_t *switches)
@@ -200,7 +260,6 @@ void process_stats(uint64_t *created, uint64_t *exited, uint64_t *switches)
     *exited = g_exited;
     *switches = g_switches;
 }
-
 void process_record_exit(process_t *p, uint64_t status)
 {
     if (p == NULL || p == process_kernel() || p->exit_valid) {
@@ -215,6 +274,88 @@ void process_record_exit(process_t *p, uint64_t status)
     r->valid = 1;
     g_exit_record_count++;
     irq_restore(flags);
+}
+
+void process_mark_exited(process_t *p, uint64_t status)
+{
+    if (p == NULL || p == &g_processes[0]) {
+        return;
+    }
+    const uint64_t flags = irq_save();
+    if (p->state != PROCESS_UNUSED && !p->exit_valid) {
+        p->exit_status = (int64_t)status;
+        p->exit_valid = 1;
+        p->state = PROCESS_EXITED;
+    }
+    wait_queue_wake_all(&p->waiters);
+    irq_restore(flags);
+}
+
+static process_t *process_find_child(uint32_t parent, int64_t pid)
+{
+    for (uint32_t i = 1; i < PROCESS_MAX; i++) {
+        process_t *c = &g_processes[i];
+        if (c->state == PROCESS_UNUSED || c->parent_pid != parent) {
+            continue;
+        }
+        if (pid == (int64_t)~0ull || c->pid == (uint32_t)pid) {
+            return c;
+        }
+    }
+    return NULL;
+}
+
+int process_wait(int64_t pid, uint64_t *status_out, uint32_t *child_pid_out)
+{
+    process_t *self = process_current();
+    if (self == NULL || status_out == NULL || child_pid_out == NULL ||
+        pid == (int64_t)self->pid || (pid != (int64_t)~0ull && pid <= 0)) {
+        return VFS_EINVAL;
+    }
+    for (;;) {
+        const uint64_t flags = irq_save();
+        process_t *child = process_find_child(self->pid, pid);
+        if (child == NULL) {
+            if (self->state == PROCESS_BLOCKED) {
+                self->state = PROCESS_RUNNING;
+            }
+            irq_restore(flags);
+            return VFS_ECHILD;
+        }
+        if (child->state == PROCESS_EXITED && child->reaped) {
+            const uint32_t cpid = child->pid;
+            const uint64_t status = (uint64_t)child->exit_status;
+            process_clear_slot(child);
+            if (self->state == PROCESS_BLOCKED) {
+                self->state = PROCESS_RUNNING;
+            }
+            irq_restore(flags);
+            *status_out = status;
+            *child_pid_out = cpid;
+            return VFS_OK;
+        }
+        /* Block atomically: the condition was checked with interrupts off
+         * and the enqueue happens before any wakeup can be lost. */
+        if (self->state == PROCESS_RUNNING) {
+            self->state = PROCESS_BLOCKED;
+        }
+        wait_queue_wait(&child->waiters);
+        if (self->state == PROCESS_BLOCKED) {
+            self->state = PROCESS_RUNNING;
+        }
+        irq_restore(flags);
+    }
+}
+
+uint32_t process_children(uint32_t parent_pid)
+{
+    uint32_t n = 0;
+    for (uint32_t i = 1; i < PROCESS_MAX; i++) {
+        if (g_processes[i].state != PROCESS_UNUSED && g_processes[i].parent_pid == parent_pid) {
+            n++;
+        }
+    }
+    return n;
 }
 
 uint32_t process_exit_record_count(void)
@@ -352,6 +493,7 @@ bool process_spawn_user(const char *name, const void *elf, size_t size,
         irq_restore(flags);
         return false;
     }
+    p->state = PROCESS_READY;
     irq_restore(flags);
     return true;
 }

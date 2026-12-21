@@ -105,20 +105,29 @@ build.ps1, run.ps1   build and run entry points
 ## Documentation
 
 - [docs/architecture.md](docs/architecture.md) - system architecture and invariants.
+- [docs/compositor-architecture.md](docs/compositor-architecture.md) - windowing/compositor readiness audit and proposed architecture (not implemented).
+- [docs/graphics.md](docs/graphics.md) - framebuffer manager, renderer, console layers and benchmarks.
 - [docs/boot-sequence.md](docs/boot-sequence.md) - firmware to shell, step by step.
 - [docs/memory-layout.md](docs/memory-layout.md) - memory model and measured usage.
 - [docs/acpi.md](docs/acpi.md) - ACPI discovery, validation and parsed tables.
 - [docs/interrupts.md](docs/interrupts.md) - vectors, APIC/IOAPIC, EOI and fallback.
 - [docs/scheduler.md](docs/scheduler.md) - threads, scheduling, preemption, wait queues.
 - [docs/processes.md](docs/processes.md) - process control blocks and address spaces.
+- [docs/process-lifecycle.md](docs/process-lifecycle.md) - process states, wait, zombies and reaping.
+- [docs/arguments-environment.md](docs/arguments-environment.md) - argc/argv/envp stack ABI.
 - [docs/cpu-privileges.md](docs/cpu-privileges.md) - GDT/TSS/IST and SYSCALL/SYSRET mechanics.
 - [docs/syscalls.md](docs/syscalls.md) - syscall ABI, dispatcher and user-pointer validation.
 - [docs/user-mode.md](docs/user-mode.md) - ELF loading, ring-3 transition and process lifecycle.
+- [docs/user-runtime.md](docs/user-runtime.md) - user-space runtime and library (zxlib).
+- [docs/user-shell.md](docs/user-shell.md) - ring-3 command shell.
+- [docs/input.md](docs/input.md) - keyboard/mouse drivers, event ring and pointer overlay.
 - [docs/stage6-verification.md](docs/stage6-verification.md) - M4 verification, stress/soak evidence and release audit.
 - [docs/storage-architecture.md](docs/storage-architecture.md) - block layer API and driver model.
+- [docs/release-readiness.md](docs/release-readiness.md) - M6.7 validation, measurements and release assessment.
 - [docs/virtio-blk.md](docs/virtio-blk.md) - virtio-blk transport, DMA safety and disk workflow.
 - [docs/partition-management.md](docs/partition-management.md) - GPT/MBR parsing and bounded partition devices.
 - [docs/vfs-architecture.md](docs/vfs-architecture.md) - VFS object model, mounts and path resolution.
+- [docs/ipc-pipes.md](docs/ipc-pipes.md) - anonymous pipes, descriptor kinds and shell pipelines.
 - [docs/fat-filesystem.md](docs/fat-filesystem.md) - read-only FAT12/16/32 driver.
 - [docs/smp.md](docs/smp.md) - processor discovery and parked-AP policy.
 - [docs/cpp-freestanding-plan.md](docs/cpp-freestanding-plan.md) - decisions for the C++ foundation.

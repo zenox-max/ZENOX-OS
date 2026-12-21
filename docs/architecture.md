@@ -179,6 +179,12 @@ Details and the M4 release audit: `docs/interrupts.md`, `docs/acpi.md`,
 11. Syscall arguments are never trusted: user ranges are validated against the live page tables before every copy.
 12. A user return context is validated before SYSRET; an invalid one halts instead of returning.
 
+## Windowing and compositor (future)
+
+The readiness audit, recommended user-space compositor architecture, security
+model, resource estimates and implementation sequence are in
+`docs/compositor-architecture.md`. Nothing of it is implemented yet.
+
 ## Deliberately not here yet
 
 Storage and filesystems, networking, USB, SMP execution (secondary processors

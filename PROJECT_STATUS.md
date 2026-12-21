@@ -545,6 +545,34 @@ graphics foundation. Compositor/window-system work (M7.2.2) follows it.
 - Documented in `docs/input.md`.
 - Validated under QEMU/OVMF only - no physical PS/2 hardware test.
 
+## M7.3.0 windowing/compositor readiness audit
+
+Audit only - no compositor, window manager or desktop code was written.
+Findings and the proposed architecture are in `docs/compositor-architecture.md`.
+
+- **Ready**: the kernel back buffer, damage tracking and presentation; the
+  context renderer (testable against RAM-backed surfaces); ring-3 processes
+  with private address spaces, preemptive threads, wait queues and pipes;
+  `SYS_INPUT` for keyboard and pointer events.
+- **Blockers**: no shared memory (applications cannot hand pixel buffers to a
+  compositor without megabyte copies), no user-space display output, and no
+  display geometry in the user ABI.
+- **Recommendation**: a user-space compositor; applications own their surfaces
+  (double buffered shared-memory objects); a framed protocol over existing
+  pipes; damage-limited composition into a back buffer; the compositor is the
+  focus and input-routing authority; kernel additions limited to `SYS_SHM`
+  (create/map, refcounted and bounded) and `SYS_DISPLAY` (geometry + validated
+  present), plus display fields in `SYS_INFO`.
+- **Sequence**: M7.3.1 shared memory + display, M7.3.2 compositor core,
+  M7.3.3 multi-window, M7.3.4 input routing, M7.3.5 decorations + desktop shell.
+- **Roadmap**: the System Awakening boot presentation (deep black `#050505`,
+  the exact `ZENOX OS` wordmark, geometric light animation with restrained
+  dark-red illumination, segmented progress, four real status panels, native
+  framebuffer rendering, static/reduced-motion fallback, smooth hand-off) is
+  recorded as future work, separate from the desktop theme engine.
+- Desktop identity: ZenoxOS keeps its own identity; Nothing-inspired styling
+  remains an optional style, never a kernel or framebuffer dependency.
+
 ## Build status
 
 - `.\build.ps1` - **passing**. Produces

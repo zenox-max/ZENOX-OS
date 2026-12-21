@@ -496,6 +496,28 @@ input, unified input event delivery, on-screen pointer), because every later
 interactive milestone depends on it and it directly follows the completed
 graphics foundation. Compositor/window-system work (M7.2.2) follows it.
 
+## M7.2.1 summary
+
+- **ISO boot image right-sized**: `tools/make_iso.py` now sizes the El Torito
+  FAT image to its contents instead of a fixed 8 MiB. The FAT type follows the
+  specification's cluster-count rule (FAT12 below 4085 clusters, FAT16 above),
+  root entries are sized from the actual directory content, and both FAT
+  copies, the BPB and the El Torito catalog are unchanged in structure.
+- **Measurements (verified)**: ISO 8,720,384 -> **624,640 bytes** (-8,095,744,
+  -92.8%); boot image 8,388,608 -> **292,864 bytes** (572 sectors, FAT12, 566
+  clusters, 16 root entries); kernel `BOOTX64.EFI` unchanged at 277,504 bytes
+  (no kernel source change).
+- **Validation**: El Torito catalog checksum, FAT BPB/type/copies, the boot
+  file chain compared byte-for-byte with the ESP, ISO9660 tree contents, a
+  real OVMF boot of the ISO (48/48 boot checks, 54/54 self-tests), the full
+  six-configuration matrix, and the same-image persistence test.
+- **Reproducibility**: two consecutive generations are byte-identical
+  (SHA-256 match); the timestamp comes from `SOURCE_DATE_EPOCH` or the ESP
+  file mtimes.
+- Documented: the ISO9660 tree still carries a second copy of the ESP file
+  (~278 KiB, now ~45% of the ISO) for mountability; removing it was rejected
+  as a usability loss.
+
 ## Build status
 
 - `.\build.ps1` - **passing**. Produces

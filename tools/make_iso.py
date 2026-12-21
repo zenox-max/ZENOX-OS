@@ -2,7 +2,8 @@
 """Build a UEFI-bootable ISO for ZenoxOS without external tools.
 
 The ISO contains:
-  - a FAT16 disk image holding the ESP tree (EFI/BOOT/BOOTX64.EFI),
+  - a FAT12/16 boot image sized to the ESP tree (EFI/BOOT/BOOTX64.EFI); the
+    FAT type follows the cluster count
   - an El Torito no-emulation boot entry with platform id 0xEF (UEFI),
   - a minimal ISO9660 filesystem mirroring the ESP files.
 
@@ -16,15 +17,15 @@ import sys
 
 ISO_SECTOR = 2048
 FAT_SECTOR = 512
-FAT_TOTAL_SECTORS = 16384  # 8 MiB, 1 sector per cluster -> FAT16
 
 
 # --------------------------------------------------------------------------
-# FAT16 image
+# FAT boot image, sized to its contents (FAT12 below 4085 clusters, FAT16
+# above - the type follows the FAT specification's own cluster-count rule).
 # --------------------------------------------------------------------------
-class Fat16:
-    def __init__(self, total_sectors=FAT_TOTAL_SECTORS, sectors_per_cluster=1,
-                 root_entries=512, timestamp=0):
+class FatImage:
+    def __init__(self, total_sectors, root_entries=16, sectors_per_cluster=1,
+                 timestamp=0):
         self.bs = FAT_SECTOR
         self.spc = sectors_per_cluster
         self.reserved = 1
@@ -37,20 +38,28 @@ class Fat16:
         while True:
             data_sectors = self.total - self.reserved - self.num_fats * fat_sectors - self.root_sectors
             clusters = data_sectors // self.spc
-            needed = ((clusters + 2) * 2 + self.bs - 1) // self.bs
+            if clusters < 2:
+                raise ValueError("image too small")
+            bits = 12 if clusters < 4085 else 16
+            needed = ((clusters + 2) * bits + 7) // 8
+            needed = (needed + self.bs - 1) // self.bs
             if needed <= fat_sectors:
                 break
             fat_sectors = needed
         self.fat_sectors = fat_sectors
         self.data_start = self.reserved + self.num_fats * fat_sectors + self.root_sectors
         self.clusters = (self.total - self.data_start) // self.spc
-        if not (4085 <= self.clusters < 65525):
-            raise ValueError("image is not FAT16 (%d clusters)" % self.clusters)
+        self.type = 12 if self.clusters < 4085 else 16
+        self.eoc = 0xFFF if self.type == 12 else 0xFFFF
 
         self.img = bytearray(self.total * self.bs)
         self.fat = [0] * (self.clusters + 2)
-        self.fat[0] = 0xFFF8
-        self.fat[1] = 0xFFFF
+        if self.type == 12:
+            self.fat[0] = 0xFF8
+            self.fat[1] = 0xFFF
+        else:
+            self.fat[0] = 0xFFF8
+            self.fat[1] = 0xFFFF
         self.next_cluster = 2
         self.timestamp = timestamp
 
@@ -64,7 +73,7 @@ class Fat16:
             raise ValueError("FAT image is full")
         self.next_cluster += count
         for i in range(count):
-            self.fat[first + i] = first + i + 1 if i + 1 < count else 0xFFFF
+            self.fat[first + i] = first + i + 1 if i + 1 < count else self.eoc
         return first
 
     def write_chain(self, first_cluster, data):
@@ -109,10 +118,24 @@ class Fat16:
         return (base.upper().ljust(8) + ext.upper().ljust(3)).encode("ascii")
 
     # -- finalize ----------------------------------------------------------
+    def _fat_bytes(self):
+        if self.type == 16:
+            return b"".join(struct.pack("<H", v) for v in self.fat)
+        out = bytearray((len(self.fat) * 3) // 2 + 1)
+        for i, val in enumerate(self.fat):
+            o = i + i // 2
+            if i & 1:
+                out[o] = (out[o] & 0x0F) | ((val << 4) & 0xF0)
+                out[o + 1] = (val >> 4) & 0xFF
+            else:
+                out[o] = val & 0xFF
+                out[o + 1] = (out[o + 1] & 0xF0) | ((val >> 8) & 0x0F)
+        return bytes(out)
+
     def finish(self):
         root_off = (self.reserved + self.num_fats * self.fat_sectors) * self.bs
         self.img[root_off:root_off + len(self.root)] = self.root
-        fat_bytes = b"".join(struct.pack("<H", v) for v in self.fat)
+        fat_bytes = self._fat_bytes()
         for i in range(self.num_fats):
             off = (self.reserved + i * self.fat_sectors) * self.bs
             self.img[off:off + len(fat_bytes)] = fat_bytes
@@ -133,15 +156,50 @@ class Fat16:
         bs[off + 2] = 0x29     # extended boot signature
         struct.pack_into("<I", bs, off + 3, 0x5A4E4F58)  # volume serial
         bs[off + 7:off + 18] = b"ZENOX      "
-        bs[off + 18:off + 26] = b"FAT16   "
+        bs[off + 18:off + 26] = b"FAT12   " if self.type == 12 else b"FAT16   "
         bs[510:512] = b"\x55\xAA"
         self.img[0:self.bs] = bs
         return bytes(self.img)
 
 
+def plan_fat_image(files):
+    """Total 512-byte sectors and root-entry count needed for `files`."""
+    dirs = set()
+    for rel, _data in files:
+        parts = rel.replace("\\", "/").split("/")
+        for i in range(1, len(parts)):
+            dirs.add("/".join(parts[:i]))
+    root_items = sum(1 for rel, _ in files if "/" not in rel) + \
+        sum(1 for d in dirs if "/" not in d)
+    payload = sum(max(1, (len(data) + FAT_SECTOR - 1) // FAT_SECTOR) for _, data in files)
+    need = payload + len(dirs) + 8  # clusters, with slack for future growth
+    root_entries = max(16, ((root_items + 8 + 15) // 16) * 16)
+
+    total = need + 16
+    for _ in range(64):
+        root_sectors = (root_entries * 32 + FAT_SECTOR - 1) // FAT_SECTOR
+        fat_sectors = 1
+        while True:
+            clusters = total - 1 - 2 * fat_sectors - root_sectors
+            if clusters < 2:
+                clusters = 2
+            bits = 12 if clusters < 4085 else 16
+            needed = ((clusters + 2) * bits + 7) // 8
+            needed = (needed + FAT_SECTOR - 1) // FAT_SECTOR
+            if needed <= fat_sectors:
+                break
+            fat_sectors = needed
+        clusters = total - 1 - 2 * fat_sectors - root_sectors
+        if clusters >= need:
+            return total, root_entries
+        total += need - clusters + 2
+    raise ValueError("cannot size the FAT boot image")
+
+
 def build_fat_image(files, timestamp):
     """files: list of (relative path, bytes) with 8.3 names."""
-    fat = Fat16(timestamp=timestamp)
+    total, root_entries = plan_fat_image(files)
+    fat = FatImage(total_sectors=total, root_entries=root_entries, timestamp=timestamp)
 
     tree = {}
     for rel, data in files:
@@ -151,7 +209,7 @@ def build_fat_image(files, timestamp):
             node = node.setdefault(p, {})
         node[parts[-1]] = data
 
-    # Allocate one cluster for every directory and chain for every file.
+    # Allocate one cluster for every directory and a chain for every file.
     dir_clusters = {}
 
     def walk(node, prefix, parent_cluster):
@@ -180,6 +238,10 @@ def build_fat_image(files, timestamp):
             e = fat.entry(fat.short_name(name), 0x10, cluster, 0)
             fat.root[root_pos:root_pos + 32] = e
             root_pos += 32
+    for name, c, size in sorted(file_entries.get("", [])):
+        e = fat.entry(fat.short_name(name), 0x20, c, size)
+        fat.root[root_pos:root_pos + 32] = e
+        root_pos += 32
 
     # Subdirectories.
     for path, (cluster, parent_cluster) in dir_clusters.items():

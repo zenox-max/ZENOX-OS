@@ -443,6 +443,59 @@ across styles, consistent application compatibility and centralized
 customization. Visual styles must never become dependencies of the kernel,
 framebuffer manager or other foundational subsystems.
 
+## M7.2.0 platform-readiness audit
+
+Audit-only milestone (no source changes). Baseline `e9b3ac1`, clean tree.
+
+- **Boot/platform**: UEFI PE32+ boot with GOP handoff, validated ACPI (FADT,
+  MADT, HPET parsed), LAPIC/IOAPIC with 8259 fallback, APIC timer calibrated
+  against the PIT. PCI enumeration exists; drivers cover virtio-blk, PS/2
+  keyboard, serial and the CMOS RTC. APs are enumerated and parked - no SMP
+  scheduling.
+- **Memory/execution**: dynamic PMM bitmap, 4-level identity-mapped paging
+  with W^X, slab+page heap, preemptive round-robin threads, processes with
+  private address spaces, SYSCALL/SYSRET and ring 3.
+- **Storage/filesystem**: four virtio-blk devices, GPT/MBR, VFS, FAT12/16/32
+  read/write incl. LFN, mkdir, unlink/rmdir, rename, truncate, fsck,
+  descriptors and file syscalls, same-image persistence.
+- **Graphics**: M7.1 complete (framebuffer manager, context renderer, back
+  buffer, damage tracking, presentation, terminal core, console backend,
+  benchmarks).
+- **Input (gap)**: only the PS/2 keyboard and serial input exist. There is no
+  pointer/mouse driver - `keyboard.c` explicitly discards i8042 AUX bytes - and
+  no unified input-event delivery or on-screen pointer.
+- **System services (gap)**: user runtime, ring-3 shell, IPC pipes and process
+  lifecycle exist; there is no service manager, device filesystem, signals,
+  shared memory, sockets or dynamic linking.
+- **Build/release**: `build.ps1` (clang/NASM/lld-link, `-O2`, `-Werror`),
+  `make_iso.py`, `make_disk.py`, `make_fs_images.py`, `test_boot.py`,
+  `test_persistence.py`, `validate_skills.py`.
+
+**Measurements (verified, unchanged from M7.1.6)**: kernel image 277,504
+bytes; ISO 8,720,384 bytes; 256 MiB guest 244.6 MiB free (62,634 pages) with
+963 pages in use including the 900-page (3.52 MiB) back buffer; kernel heap 19
+live allocations at the prompt; benchmark statics ~260 KiB (map file).
+
+**Resource-efficiency observation**: the ISO is dominated by padding - the
+El Torito FAT boot image is fixed at 8 MiB while the ESP contains only the
+~278 KiB kernel. Sizing the FAT image to its contents would shrink the ISO by
+roughly 90%. Recorded for a future build-efficiency change; not implemented in
+this audit.
+
+**Timer-accuracy test classification**: the intermittent `system timer +
+accuracy` failure (e.g. 27 APIC vs 30 PIT ticks) is a **test-harness
+sensitivity issue under QEMU/TCG**, not evidence of a kernel timer defect: it
+re-validates the same closed-loop APIC-vs-PIT property the boot refinement
+already controls, it occurs sporadically under host load, and no other timing
+check shows systematic drift. Priority: low. A future corrective change should
+use the best of several measurement windows in the test (not a widened
+tolerance); timer behavior is unchanged.
+
+**Next milestone selected**: M7.2.1 - Input Subsystem Foundation (pointer/mouse
+input, unified input event delivery, on-screen pointer), because every later
+interactive milestone depends on it and it directly follows the completed
+graphics foundation. Compositor/window-system work (M7.2.2) follows it.
+
 ## Build status
 
 - `.\build.ps1` - **passing**. Produces

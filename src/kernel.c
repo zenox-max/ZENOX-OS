@@ -146,6 +146,12 @@ void kernel_main(const boot_info_t *info)
     boot_ok(line);
     boot_ok("W^X kernel image (RX text, RO data, RW NX bss), stack guard page armed");
 
+    if (gfx_backbuffer_init()) {
+        boot_ok("graphics: double buffered (PMM-backed, damage tracked)");
+    } else {
+        boot_ok("graphics: direct framebuffer (back buffer unavailable)");
+    }
+
     pci_init();
     block_init();
     pipe_init();

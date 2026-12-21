@@ -360,6 +360,25 @@ Last updated: 2026-12-20
   directions, fully transparent/opaque/partial blending in RGB and BGR.
 - Documented in `docs/graphics.md`.
 
+## M7.1.3 summary
+
+- **Back buffer** (`src/gfx.c`, `src/fb.c`): one PMM-backed 3.52 MiB buffer at
+  1280x720 (900 pages, 16 MiB budget), allocated after `pmm_init`, seeded from
+  the live screen, released back to the PMM. Direct mode remains when it
+  cannot be allocated.
+- **Presentation**: `gfx_present()` / `fb_present()` copy damage rectangles (or
+  the full screen) with independent pitches, converting formats when needed;
+  damage is only cleared after success.
+- **Damage tracking**: bounded to 16 merged rectangles per context, clipped,
+  with full-screen fallback on overflow; every renderer primitive records its
+  region; only the back buffer tracks.
+- **Console integration**: presentation after character cells and after bar,
+  cursor and clear updates; no console redesign.
+- **Panic path**: `con_write_fb_only` draws directly to the live framebuffer
+  and never depends on the back buffer.
+- **Tests**: new `back buffer + presentation + damage` kernel suite.
+- Documented in `docs/graphics.md`.
+
 ## Build status
 
 - `.\build.ps1` - **passing**. Produces
@@ -372,14 +391,14 @@ Last updated: 2026-12-20
 
 | Configuration | Result |
 |---|---|
-| ESP, 256 MiB | **47/47 boot checks**, 51/51 self-tests |
-| ISO, 256 MiB | **47/47 boot checks**, 51/51 self-tests |
-| ESP, 2048 MiB | **47/47 boot checks**, 51/51 self-tests |
-| ESP, 5120 MiB (RAM above 4 GiB) | **47/47 boot checks**, 51/51 self-tests |
-| ESP, `-smp 2` | **47/47 boot checks**, 51/51 self-tests |
-| ESP, `-cpu max` | **47/47 boot checks**, 51/51 self-tests |
+| ESP, 256 MiB | **47/47 boot checks**, 52/52 self-tests |
+| ISO, 256 MiB | **47/47 boot checks**, 52/52 self-tests |
+| ESP, 2048 MiB | **47/47 boot checks**, 52/52 self-tests |
+| ESP, 5120 MiB (RAM above 4 GiB) | **47/47 boot checks**, 52/52 self-tests |
+| ESP, `-smp 2` | **47/47 boot checks**, 52/52 self-tests |
+| ESP, `-cpu max` | **47/47 boot checks**, 52/52 self-tests |
 
-The 51 kernel self-test suites include strings, framebuffer, PMM, heap
+The 52 kernel self-test suites include strings, framebuffer, PMM, heap
 (slab/large/aligned/free/reuse/double-free), IDT (256 gates), timer rate
 accuracy (APIC vs PIT), RTC, CPUID/TSC, COM1/i8042, paging, protection and
 fault recovery, ACPI, APIC + vector registry, SMP topology, kernel threads,
@@ -391,7 +410,7 @@ lifecycle stress, concurrency soak, block storage + virtio-blk, partition tables
 file descriptors + file syscalls, file lifecycle + ENOSPC + fd limits, block flush +
 write ordering, directories (mkdir + extension), unlink + rmdir, rename (file + directory), arbitrary truncation, long file names (write path),
 filesystem integrity checker, VFS hardening, filesystem stress + integrity,
-ELF execution from VFS, process lifecycle + wait, arguments + environment, user-space runtime, pipes + IPC, framebuffer manager + formats, rendering primitives, and the C++ runtime.
+ELF execution from VFS, process lifecycle + wait, arguments + environment, user-space runtime, pipes + IPC, framebuffer manager + formats, rendering primitives, back buffer + presentation + damage, and the C++ runtime.
 
 ## Verified limitations
 

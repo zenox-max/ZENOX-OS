@@ -1,5 +1,6 @@
 #include "gfx.h"
 #include "font8x16.h"
+#include "memory.h"
 #include "string.h"
 
 /*
@@ -8,13 +9,23 @@
  */
 
 static const zx_framebuffer_t *g_info;
-static fb_t g_fb;
+static fb_t g_live;   /* the firmware framebuffer: the presentation target */
+static fb_t g_fb;     /* the active render target (live or back buffer) */
+static fb_t g_back;
+static bool     g_back_active;
+static uint64_t g_back_base;
+static size_t   g_back_pages;
+
+/* Explicit budget for the optional back buffer. */
+#define GFX_BACKBUFFER_MAX_BYTES (16u * 1024u * 1024u)
 
 bool gfx_init(const zx_framebuffer_t *fb)
 {
-    if (!fb_init(&g_fb, fb)) {
+    if (!fb_init(&g_live, fb)) {
         return false;
     }
+    g_fb = g_live;
+    g_back_active = false;
     g_info = fb;
     return true;
 }
@@ -27,6 +38,100 @@ const zx_framebuffer_t *gfx_info(void)
 const fb_t *gfx_context(void)
 {
     return &g_fb;
+}
+
+bool gfx_using_backbuffer(void)
+{
+    return g_back_active;
+}
+
+/* Allocates the back buffer from the PMM (kernel_main calls this after
+ * pmm_init and paging_init), seeds it with the current screen and switches
+ * the default render target. On any failure the direct path stays active. */
+bool gfx_backbuffer_init(void)
+{
+    if (g_back_active) {
+        return true;
+    }
+    if (!g_live.valid || g_live.base == NULL) {
+        return false;
+    }
+    const uint64_t bytes = (uint64_t)g_live.pitch * g_live.height;
+    if (bytes == 0 || bytes > GFX_BACKBUFFER_MAX_BYTES) {
+        return false;
+    }
+    const size_t pages = (size_t)((bytes + PAGE_SIZE - 1u) / PAGE_SIZE);
+    const uint64_t base = pmm_alloc_pages(pages);
+    if (base == 0) {
+        return false;
+    }
+    if (!fb_init_ram(&g_back, (void *)(uintptr_t)base, (uint64_t)pages * PAGE_SIZE,
+                     g_live.width, g_live.height, g_live.pitch,
+                     (fb_format_t)g_live.format, g_live.red_mask, g_live.green_mask,
+                     g_live.blue_mask)) {
+        pmm_free_pages(base, pages);
+        return false;
+    }
+    /* Keep what early boot already drew. */
+    if (!fb_copy_rect(&g_back, 0, 0, &g_live, 0, 0, (int)g_live.width, (int)g_live.height)) {
+        pmm_free_pages(base, pages);
+        fb_reset(&g_back);
+        return false;
+    }
+    fb_damage_enable(&g_back, true);
+    g_back_base = base;
+    g_back_pages = pages;
+    g_fb = g_back;
+    g_back_active = true;
+    return true;
+}
+
+void gfx_backbuffer_release(void)
+{
+    if (!g_back_active) {
+        return;
+    }
+    g_fb = g_live;
+    g_back_active = false;
+    if (g_back_base != 0) {
+        pmm_free_pages(g_back_base, g_back_pages);
+        g_back_base = 0;
+        g_back_pages = 0;
+    }
+    fb_reset(&g_back);
+}
+
+/* Presents pending damage (or the whole screen) to the live framebuffer. */
+bool gfx_present(void)
+{
+    if (!g_back_active) {
+        return true; /* direct mode: already on screen */
+    }
+    return fb_present(&g_live, &g_fb);
+}
+
+/* Draws a glyph straight to the live framebuffer (panic path). */
+void gfx_draw_glyph_live(int x, int y, uint8_t ch, uint32_t fg, uint32_t bg)
+{
+    fb_t *saved = &g_fb;
+    (void)saved;
+    if (!g_live.valid || x < 0 || y < 0 ||
+        x + ZENOX_FONT_WIDTH > (int)g_live.width ||
+        y + ZENOX_FONT_HEIGHT > (int)g_live.height) {
+        return;
+    }
+    const uint32_t f = fb_pack(&g_live, fg);
+    const uint32_t b = fb_pack(&g_live, bg);
+    const uint8_t *glyph = zenox_font8x16[ch];
+    for (int row = 0; row < ZENOX_FONT_HEIGHT; row++) {
+        const uint8_t bits = glyph[row];
+        uint8_t *line = g_live.base + (uint64_t)(uint32_t)(y + row) * g_live.pitch +
+                        (uint64_t)(uint32_t)x * g_live.bpp;
+        for (int col = 0; col < ZENOX_FONT_WIDTH; col++) {
+            const uint32_t px = (bits & (0x80u >> col)) ? f : b;
+            memcpy(line + (uint64_t)(uint32_t)col * g_live.bpp, &px, sizeof(px));
+        }
+    }
 }
 
 /* ---------------------------------------------------------------- */
@@ -94,6 +199,7 @@ bool gfx_ctx_put_pixel(fb_t *fb, int x, int y, uint32_t rgb)
     }
     const uint32_t v = fb_pack(fb, rgb);
     memcpy(px, &v, sizeof(v));
+    fb_damage_add(fb, x, y, 1, 1);
     return true;
 }
 
@@ -110,6 +216,7 @@ bool gfx_ctx_fill_rect(fb_t *fb, int x, int y, int w, int h, uint32_t rgb)
             memcpy(line + (uint64_t)(uint32_t)col * fb->bpp, &px, sizeof(px));
         }
     }
+    fb_damage_add(fb, x, y, w, h);
     return true;
 }
 
@@ -210,6 +317,11 @@ bool gfx_ctx_line(fb_t *fb, int x0, int y0, int x1, int y1, uint32_t rgb)
             ya += sy;
         }
     }
+    const int bx = (int)(xa < xb ? xa : xb);
+    const int by = (int)(ya < yb ? ya : yb);
+    const int bw = (int)(xa < xb ? xb - xa : xa - xb) + 1;
+    const int bh = (int)(ya < yb ? yb - ya : ya - yb) + 1;
+    fb_damage_add(fb, bx, by, bw, bh);
     return true;
 }
 
@@ -260,18 +372,14 @@ bool gfx_ctx_blit(fb_t *dst, int dx, int dy, const fb_t *src, int sx, int sy, in
         return false;
     }
 
-    const bool same_format = dst->format == src->format &&
-        dst->red_mask == src->red_mask && dst->green_mask == src->green_mask &&
-        dst->blue_mask == src->blue_mask;
-
-    uint8_t *d0 = dst->base + (uint64_t)dya * dst->pitch + (uint64_t)dxa * dst->bpp;
-    const uint8_t *s0 = src->base + (uint64_t)sya * src->pitch + (uint64_t)sxa * src->bpp;
-    const bool backward = (dst == src) ? (dya > sya || (dya == sya && dxa > sxa))
-                                      : (d0 > s0);
-
-    if (same_format) {
-        /* Raw copy in memmove order: rows and columns follow the address
-         * direction so overlapping regions are safe. */
+    if (dst != src) {
+        /* Distinct contexts: the framebuffer region copy does the work. */
+        if (!fb_copy_rect(dst, (int)dxa, (int)dya, src, (int)sxa, (int)sya, (int)ww, (int)hh)) {
+            return false;
+        }
+    } else {
+        /* Same context: memmove order keeps overlapping regions correct. */
+        const bool backward = (dya > sya) || (dya == sya && dxa > sxa);
         for (int64_t i = 0; i < hh; i++) {
             const int64_t row = backward ? (hh - 1 - i) : i;
             uint8_t *drow = dst->base + (uint64_t)(dya + row) * dst->pitch + (uint64_t)dxa * dst->bpp;
@@ -286,20 +394,8 @@ bool gfx_ctx_blit(fb_t *dst, int dx, int dy, const fb_t *src, int sx, int sy, in
                 }
             }
         }
-    } else {
-        /* Converting copy (different channel layouts). Overlapping regions
-         * across formats are not guaranteed; see docs/graphics.md. */
-        for (int64_t row = 0; row < hh; row++) {
-            uint8_t *drow = dst->base + (uint64_t)(dya + row) * dst->pitch + (uint64_t)dxa * dst->bpp;
-            const uint8_t *srow = src->base + (uint64_t)(sya + row) * src->pitch + (uint64_t)sxa * src->bpp;
-            for (int64_t c = 0; c < ww; c++) {
-                uint32_t sp = 0;
-                memcpy(&sp, srow + (uint64_t)c * 4u, 4);
-                const uint32_t v = fb_pack(dst, fb_unpack(src, sp));
-                memcpy(drow + (uint64_t)c * 4u, &v, 4);
-            }
-        }
     }
+    fb_damage_add(dst, (int)dxa, (int)dya, (int)ww, (int)hh);
     return true;
 }
 
@@ -340,6 +436,7 @@ bool gfx_ctx_blend_pixel(fb_t *fb, int x, int y, uint32_t rgb, uint8_t alpha)
         return false;
     }
     blend_at(fb, px, rgb, alpha);
+    fb_damage_add(fb, x, y, 1, 1);
     return true;
 }
 
@@ -355,6 +452,7 @@ bool gfx_ctx_blend_rect(fb_t *fb, int x, int y, int w, int h, uint32_t rgb, uint
             blend_at(fb, line + (uint64_t)(uint32_t)col * fb->bpp, rgb, alpha);
         }
     }
+    fb_damage_add(fb, x, y, w, h);
     return true;
 }
 
@@ -386,6 +484,7 @@ void gfx_draw_glyph(int x, int y, uint8_t ch, uint32_t fg, uint32_t bg)
             memcpy(line + (uint64_t)(uint32_t)col * g_fb.bpp, &px, sizeof(px));
         }
     }
+    fb_damage_add(&g_fb, x, y, ZENOX_FONT_WIDTH, ZENOX_FONT_HEIGHT);
 }
 
 void gfx_draw_text(int x, int y, const char *s, uint32_t fg, uint32_t bg)

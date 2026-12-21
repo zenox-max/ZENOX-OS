@@ -162,6 +162,66 @@ the buffer):
 The boot harness additionally verifies the QEMU screenshot's dominant
 background color is the correct RGB triple (and not the swapped one).
 
+## Back buffer, presentation and damage tracking (M7.1.3)
+
+### Architecture
+
+`gfx.c` keeps two contexts: `g_live` (the firmware framebuffer - always the
+presentation target) and the active default `g_fb`, which is a copy of
+`g_live` until a back buffer is enabled. The back buffer is one RAM-backed
+`fb_t` with the same width, height, pitch and pixel format as the display.
+
+### Allocation lifecycle
+
+- `gfx_backbuffer_init()` runs in `kernel_main()` **after** `pmm_init()` and
+  `paging_init()`; the console has already drawn early boot output directly.
+- Size = `pitch * height` (1280x720x4 = 3,686,400 bytes = 900 pages =
+  3.52 MiB), bounded by an explicit 16 MiB budget.
+- Pages come from `pmm_alloc_pages()` (zeroed, identity-mapped RAM) and are
+  returned with `pmm_free_pages()` on release or on any failure.
+- The current screen is copied into the back buffer before switching, so no
+  early output is lost.
+- On allocation/validation failure the direct-framebuffer path stays active
+  and boot continues; serial diagnostics are unaffected.
+
+### Presentation API
+
+- `gfx_present()` copies pending damage (or the whole visible area on
+  overflow) from the active back buffer to `g_live`; it is a no-op success in
+  direct mode.
+- `fb_present(dst, src)` copies rectangle by rectangle with independent source
+  and destination pitches (`fb_copy_rect`), converting channel layouts when
+  they differ.
+- Damage is cleared only after a successful copy; a failed presentation keeps
+  it for the next attempt.
+
+### Damage tracking
+
+- `fb_t` carries `track_damage`, `damage_overflow`, `damage_count` and a
+  bounded list of `FB_DAMAGE_MAX = 16` rectangles.
+- Every renderer primitive records its clipped region: pixels (1x1), fills,
+  horizontal/vertical lines, arbitrary lines (bounding box), outlines, blits
+  (destination rectangle), blending and glyph cells.
+- Rectangles are clipped to the display, merged with every touching rectangle
+  (repeatedly, until stable), and on capacity overflow the list is replaced by
+  a full-screen damage marker.
+- Tracking is enabled only on the back buffer; direct-to-live rendering (and
+  RAM test contexts) records nothing.
+
+### Console integration
+
+`con_fb_putc` presents after each character cell (damage keeps the copy to the
+touched cell), and `con_move_cursor`, `con_clear_eol`, `con_update_status` and
+`console_clear` present after their logical updates. No console redesign was
+needed.
+
+### Panic and fallback
+
+`con_write_fb_only` sets a console flag that routes glyphs through
+`gfx_draw_glyph_live()` - straight to `g_live`, never through the back buffer -
+and suppresses presentation. The panic path therefore works whether or not a
+back buffer exists (serial output remains primary).
+
 ## Known limitations
 
 - Converting (different-format) blits into an overlapping region are best

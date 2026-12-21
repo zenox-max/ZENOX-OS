@@ -71,6 +71,12 @@ repaints.
   `width * height * bpp` is too small whenever pitch exceeds width * bpp.
 - Derive test expectations from the documented memory order (for RGB, blue is
   at byte 2), not from intuition.
+- Record damage at the level that actually writes the pixels: a primitive that
+  bypasses the framebuffer helpers must call the damage tracker itself.
+- Do not keep a `const fb_t *` from `gfx_context()` across a back-buffer
+  switch: the default context struct is reused. Capture the base address.
+- Allocate a back buffer only after the PMM is initialized, seed it with the
+  current screen, and always keep a direct-to-live path for panics.
 - Avoid per-pixel function calls in hot loops; batch spans.
 - Never draw from interrupt context.
 - Keep a clean framebuffer-only text path for early boot and panic output.

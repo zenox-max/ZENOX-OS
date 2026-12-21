@@ -16,6 +16,18 @@ void gfx_draw_glyph(int x, int y, uint8_t ch, uint32_t fg, uint32_t bg);
 void gfx_draw_text(int x, int y, const char *s, uint32_t fg, uint32_t bg);
 void gfx_scroll_up(int x, int y, int w, int h, int lines, uint32_t bg);
 
+/* Back buffer: allocated from the PMM after pmm_init(), same geometry as the
+ * live framebuffer. When active, the default render target is the back buffer
+ * and gfx_present() copies damage to the live framebuffer. */
+bool gfx_backbuffer_init(void);
+void gfx_backbuffer_release(void);
+bool gfx_using_backbuffer(void);
+bool gfx_present(void);
+
+/* Draws straight to the live framebuffer (used by the panic path, which must
+ * never depend on the back buffer). */
+void gfx_draw_glyph_live(int x, int y, uint8_t ch, uint32_t fg, uint32_t bg);
+
 /*
  * Context-based software renderer. Every function takes an explicit
  * framebuffer context (the live display or a RAM-backed test buffer),

@@ -214,6 +214,7 @@ bool fb_put_pixel(fb_t *fb, int x, int y, uint32_t rgb)
     }
     const uint32_t px = fb_pack(fb, rgb);
     memcpy(fb->base + off, &px, sizeof(px));
+    fb_damage_add(fb, x, y, 1, 1);
     return true;
 }
 
@@ -262,5 +263,161 @@ bool fb_fill_rect(fb_t *fb, int x, int y, int w, int h, uint32_t rgb)
             memcpy(line + (uint64_t)(uint32_t)col * fb->bpp, &px, sizeof(px));
         }
     }
+    fb_damage_add(fb, x, y, w, h);
+    return true;
+}
+
+/* ---------------------------------------------------------------- */
+/* Damage tracking and presentation                                 */
+/* ---------------------------------------------------------------- */
+static bool rect_touches(const fb_rect_t *r, int x, int y, int w, int h)
+{
+    return x <= r->x + r->w && r->x <= x + w && y <= r->y + r->h && r->y <= y + h;
+}
+
+void fb_damage_enable(fb_t *fb, bool enable)
+{
+    if (fb == NULL) {
+        return;
+    }
+    fb->track_damage = enable;
+    if (!enable) {
+        fb->damage_count = 0;
+        fb->damage_overflow = false;
+    }
+}
+
+void fb_damage_add(fb_t *fb, int x, int y, int w, int h)
+{
+    if (fb == NULL || !fb->track_damage || fb->damage_overflow || w <= 0 || h <= 0) {
+        return;
+    }
+    int64_t xa = x;
+    int64_t ya = y;
+    int64_t wa = w;
+    int64_t ha = h;
+    if (xa < 0) { wa += xa; xa = 0; }
+    if (ya < 0) { ha += ya; ya = 0; }
+    if (xa >= (int64_t)fb->width || ya >= (int64_t)fb->height) {
+        return;
+    }
+    if (xa + wa > (int64_t)fb->width)  { wa = (int64_t)fb->width - xa; }
+    if (ya + ha > (int64_t)fb->height) { ha = (int64_t)fb->height - ya; }
+    if (wa <= 0 || ha <= 0) {
+        return;
+    }
+    x = (int)xa;
+    y = (int)ya;
+    w = (int)wa;
+    h = (int)ha;
+
+    /* Merge with every touching rectangle until stable. */
+    bool merged = true;
+    while (merged) {
+        merged = false;
+        for (uint32_t i = 0; i < fb->damage_count; i++) {
+            fb_rect_t *r = &fb->damage[i];
+            if (!rect_touches(r, x, y, w, h)) {
+                continue;
+            }
+            const int nx = r->x < x ? r->x : x;
+            const int ny = r->y < y ? r->y : y;
+            const int nr = (r->x + r->w > x + w) ? r->x + r->w : x + w;
+            const int nb = (r->y + r->h > y + h) ? r->y + r->h : y + h;
+            x = nx;
+            y = ny;
+            w = nr - nx;
+            h = nb - ny;
+            fb->damage[i] = fb->damage[--fb->damage_count]; /* unordered removal */
+            merged = true;
+            break;
+        }
+    }
+    if (fb->damage_count < FB_DAMAGE_MAX) {
+        fb->damage[fb->damage_count].x = x;
+        fb->damage[fb->damage_count].y = y;
+        fb->damage[fb->damage_count].w = w;
+        fb->damage[fb->damage_count].h = h;
+        fb->damage_count++;
+    } else {
+        /* Capacity exceeded: degrade to full-screen damage. */
+        fb->damage_overflow = true;
+        fb->damage_count = 0;
+    }
+}
+
+void fb_damage_clear(fb_t *fb)
+{
+    if (fb != NULL) {
+        fb->damage_count = 0;
+        fb->damage_overflow = false;
+    }
+}
+
+bool fb_damage_pending(const fb_t *fb)
+{
+    return fb != NULL && fb->track_damage && (fb->damage_count > 0 || fb->damage_overflow);
+}
+
+bool fb_copy_rect(fb_t *dst, int dx, int dy, const fb_t *src, int sx, int sy, int w, int h)
+{
+    if (dst == NULL || src == NULL || !dst->valid || !src->valid || w <= 0 || h <= 0 ||
+        dx < 0 || dy < 0 || sx < 0 || sy < 0) {
+        return false;
+    }
+    if ((uint64_t)dx + (uint64_t)w > dst->width || (uint64_t)dy + (uint64_t)h > dst->height ||
+        (uint64_t)sx + (uint64_t)w > src->width || (uint64_t)sy + (uint64_t)h > src->height) {
+        return false;
+    }
+    const bool same_layout = dst->format == src->format &&
+        dst->red_mask == src->red_mask && dst->green_mask == src->green_mask &&
+        dst->blue_mask == src->blue_mask;
+    for (int row = 0; row < h; row++) {
+        uint8_t *d = dst->base + (uint64_t)(uint32_t)(dy + row) * dst->pitch +
+                     (uint64_t)(uint32_t)dx * dst->bpp;
+        const uint8_t *s = src->base + (uint64_t)(uint32_t)(sy + row) * src->pitch +
+                           (uint64_t)(uint32_t)sx * src->bpp;
+        if (same_layout) {
+            memcpy(d, s, (size_t)w * dst->bpp);
+        } else {
+            for (int col = 0; col < w; col++) {
+                uint32_t sp = 0;
+                memcpy(&sp, s + (uint64_t)(uint32_t)col * 4u, 4);
+                const uint32_t v = fb_pack(dst, fb_unpack(src, sp));
+                memcpy(d + (uint64_t)(uint32_t)col * 4u, &v, 4);
+            }
+        }
+    }
+    return true;
+}
+
+bool fb_present(fb_t *dst, fb_t *src)
+{
+    if (dst == NULL || src == NULL || !dst->valid || !src->valid) {
+        return false;
+    }
+    const int w = (int)(dst->width < src->width ? dst->width : src->width);
+    const int h = (int)(dst->height < src->height ? dst->height : src->height);
+
+    if (!src->track_damage) {
+        return fb_copy_rect(dst, 0, 0, src, 0, 0, w, h);
+    }
+    if (src->damage_overflow) {
+        if (!fb_copy_rect(dst, 0, 0, src, 0, 0, w, h)) {
+            return false; /* keep the pending damage */
+        }
+        fb_damage_clear(src);
+        return true;
+    }
+    if (src->damage_count == 0) {
+        return true;
+    }
+    for (uint32_t i = 0; i < src->damage_count; i++) {
+        const fb_rect_t *r = &src->damage[i];
+        if (!fb_copy_rect(dst, r->x, r->y, src, r->x, r->y, r->w, r->h)) {
+            return false; /* damage is retained for the next attempt */
+        }
+    }
+    fb_damage_clear(src);
     return true;
 }

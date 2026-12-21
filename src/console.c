@@ -5,6 +5,9 @@
 #include "string.h"
 #include "version.h"
 
+/* Set while the panic path writes directly to the live framebuffer. */
+static bool g_direct_output;
+
 #define TOPBAR_H 32
 #define BOTBAR_H 26
 #define MARGIN_X 16
@@ -297,6 +300,7 @@ void con_update_status(uint64_t uptime_seconds, uint64_t free_mib)
     draw_str_seq(&x, ty, l2, ZX_COLOR_DIM);
     draw_str_seq(&x, ty, mem, ZX_COLOR_ACCENT);
     gfx_fill_rect(0, TOPBAR_H - 1, g_width, 1, ZX_COLOR_BARLINE);
+    (void)gfx_present();
 }
 
 void console_init(void)
@@ -329,6 +333,7 @@ void console_clear(void)
     g_cur_row = 0;
     g_cur_col = 0;
     cursor_draw();
+    (void)gfx_present();
 }
 
 void con_set_color(uint32_t rgb)
@@ -361,6 +366,7 @@ void con_move_cursor(int row, int col)
     g_cur_row = row;
     g_cur_col = col;
     cursor_draw();
+    (void)gfx_present();
 }
 
 void con_clear_eol(void)
@@ -371,6 +377,7 @@ void con_clear_eol(void)
     gfx_fill_rect(x, y, g_cols * ZENOX_FONT_WIDTH - (x - g_origin_x),
                   ZENOX_FONT_HEIGHT, ZX_COLOR_BG);
     cursor_draw();
+    (void)gfx_present();
 }
 
 void con_fb_putc(char c, uint32_t fg)
@@ -378,6 +385,7 @@ void con_fb_putc(char c, uint32_t fg)
     if (!g_cols) {
         return;
     }
+    const bool direct = g_direct_output;
     if (c == '\t') {
         int n = 8 - (g_cur_col & 7);
         while (n-- > 0) {
@@ -385,10 +393,20 @@ void con_fb_putc(char c, uint32_t fg)
         }
         return;
     }
-    cursor_erase();
+    if (!direct) {
+        cursor_erase();
+    }
     switch (c) {
     case '\n':
-        fb_newline();
+        if (direct) {
+            /* Panic path: never scroll the back buffer; clamp at the bottom. */
+            g_cur_col = 0;
+            if (g_cur_row + 1 < g_rows) {
+                g_cur_row++;
+            }
+        } else {
+            fb_newline();
+        }
         break;
     case '\r':
         g_cur_col = 0;
@@ -397,14 +415,23 @@ void con_fb_putc(char c, uint32_t fg)
         if (g_cur_col > 0) g_cur_col--;
         break;
     default:
-        gfx_draw_glyph(cell_x(g_cur_col), cell_y(g_cur_row), (uint8_t)c, fg, ZX_COLOR_BG);
+        if (direct) {
+            gfx_draw_glyph_live(cell_x(g_cur_col), cell_y(g_cur_row), (uint8_t)c, fg, ZX_COLOR_BG);
+        } else {
+            gfx_draw_glyph(cell_x(g_cur_col), cell_y(g_cur_row), (uint8_t)c, fg, ZX_COLOR_BG);
+        }
         g_cur_col++;
         if (g_cur_col >= g_cols) {
-            fb_newline();
+            g_cur_col = 0;
+            if (g_cur_row + 1 < g_rows) g_cur_row++;
+            else if (!direct) fb_newline();
         }
         break;
     }
-    cursor_draw();
+    if (!direct) {
+        cursor_draw();
+        (void)gfx_present();
+    }
 }
 
 static void serial_mirror(char c)
@@ -442,7 +469,9 @@ void con_write(const char *s)
  * broken console cannot recurse through the mirror. */
 void con_write_fb_only(const char *s)
 {
+    g_direct_output = true;
     while (*s) {
         con_fb_putc(*s++, ZX_COLOR_RED);
     }
+    g_direct_output = false;
 }

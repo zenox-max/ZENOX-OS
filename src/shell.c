@@ -5373,6 +5373,176 @@ static void test_render(void)
     }
     test_report(fails == 0, "rendering primitives", detail);
 }
+#define BB_W 32
+#define BB_H 16
+#define BB_DISP_PITCH 160
+#define BB_BACK_PITCH 144
+#define BB_DISP_BYTES (BB_DISP_PITCH * BB_H)
+#define BB_BACK_BYTES (BB_BACK_PITCH * BB_H)
+#define BB_SENTINEL 0x3C
+
+static uint8_t g_bb_disp[BB_DISP_BYTES + 128];
+static uint8_t g_bb_back[BB_BACK_BYTES + 128];
+
+static uint32_t bb_get(const fb_t *fb, int x, int y)
+{
+    uint32_t v = 0;
+    memcpy(&v, fb->base + (uint64_t)y * fb->pitch + (uint64_t)x * 4u, 4);
+    return v;
+}
+
+static void bb_setup(fb_t *disp, fb_t *back, fb_format_t dfmt)
+{
+    memset(g_bb_disp, BB_SENTINEL, sizeof(g_bb_disp));
+    memset(g_bb_back, BB_SENTINEL, sizeof(g_bb_back));
+    memset(g_bb_disp + 64, 0, BB_DISP_BYTES);
+    memset(g_bb_back + 64, 0, BB_BACK_BYTES);
+    (void)fb_init_ram(disp, g_bb_disp + 64, BB_DISP_BYTES, BB_W, BB_H, BB_DISP_PITCH, dfmt, 0, 0, 0);
+    (void)fb_init_ram(back, g_bb_back + 64, BB_BACK_BYTES, BB_W, BB_H, BB_BACK_PITCH, FB_FORMAT_RGB, 0, 0, 0);
+}
+
+static void test_backbuffer(void)
+{
+    unsigned fails = 0;
+    fb_t disp;
+    fb_t back;
+
+    /* Full-screen presentation between different pitches. */
+    bb_setup(&disp, &back, FB_FORMAT_RGB);
+    for (int y = 0; y < BB_H; y++) {
+        (void)gfx_ctx_hline(&back, 0, y, BB_W, ZX_RGB(y, y, y));
+    }
+    if (!fb_present(&disp, &back)) fails |= 1u << 0;
+    for (int y = 0; y < BB_H && !(fails & (1u << 0)); y++) {
+        const uint32_t expect = (uint32_t)y | ((uint32_t)y << 8) | ((uint32_t)y << 16);
+        for (int x = 0; x < BB_W; x++) {
+            if (bb_get(&disp, x, y) != expect) fails |= 1u << 0;
+        }
+        for (uint32_t pad = BB_W * 4u; pad < BB_DISP_PITCH; pad++) {
+            if (disp.base[(uint64_t)y * disp.pitch + pad] != 0) fails |= 1u << 0;
+        }
+    }
+
+    /* Partial presentation from damage, then damage cleared. */
+    bb_setup(&disp, &back, FB_FORMAT_RGB);
+    fb_damage_enable(&back, true);
+    (void)gfx_ctx_fill_rect(&back, 5, 4, 3, 2, 0xFF0000);
+    if (back.damage_count != 1 || !fb_damage_pending(&back)) fails |= 1u << 1;
+    if (!fb_present(&disp, &back)) fails |= 1u << 1;
+    if (back.damage_count != 0 || back.damage_overflow) fails |= 1u << 1;
+    for (int y = 0; y < BB_H; y++) {
+        for (int x = 0; x < BB_W; x++) {
+            const bool inside = x >= 5 && x < 8 && y >= 4 && y < 6;
+            const uint32_t v = bb_get(&disp, x, y);
+            if (inside && v != 0x000000FFu) fails |= 1u << 1;
+            if (!inside && v != 0) fails |= 1u << 1;
+        }
+    }
+    /* Nothing pending: presentation is a successful no-op. */
+    if (!fb_present(&disp, &back)) fails |= 1u << 1;
+
+    /* Damage registration, clipping and merging. */
+    bb_setup(&disp, &back, FB_FORMAT_RGB);
+    fb_damage_enable(&back, true);
+    fb_damage_add(&back, -10, -10, 15, 15);
+    if (back.damage_count != 1 || back.damage[0].x != 0 || back.damage[0].y != 0 ||
+        back.damage[0].w != 5 || back.damage[0].h != 5) fails |= 1u << 2;
+    fb_damage_add(&back, 5, 0, 4, 5); /* adjacent: merges */
+    if (back.damage_count != 1 || back.damage[0].w != 9) fails |= 1u << 2;
+    fb_damage_add(&back, 20, 10, 5, 5);
+    if (back.damage_count != 2) fails |= 1u << 2;
+    fb_damage_add(&back, 1000, 1000, 5, 5); /* fully outside: ignored */
+    if (back.damage_count != 2) fails |= 1u << 2;
+    fb_damage_clear(&back);
+    if (fb_damage_pending(&back)) fails |= 1u << 2;
+    /* A non-tracking context records nothing. */
+    fb_damage_enable(&back, false);
+    fb_damage_add(&back, 1, 1, 2, 2);
+    if (back.damage_count != 0) fails |= 1u << 2;
+
+    /* Capacity overflow degrades to full-screen presentation. */
+    bb_setup(&disp, &back, FB_FORMAT_RGB);
+    fb_damage_enable(&back, true);
+    for (int i = 0; i < FB_DAMAGE_MAX; i++) {
+        fb_damage_add(&back, i * 2, 0, 1, 1);
+    }
+    if (back.damage_count != FB_DAMAGE_MAX) fails |= 1u << 3;
+    fb_damage_add(&back, 31, 15, 1, 1);
+    if (!back.damage_overflow) fails |= 1u << 3;
+    (void)gfx_ctx_hline(&back, 0, 8, BB_W, 0x00FF00);
+    if (!fb_present(&disp, &back)) fails |= 1u << 3;
+    if (bb_get(&disp, 0, 8) != 0x0000FF00u || bb_get(&disp, 31, 8) != 0x0000FF00u) fails |= 1u << 3;
+
+    /* Failed presentation keeps the pending damage. */
+    bb_setup(&disp, &back, FB_FORMAT_RGB);
+    fb_damage_enable(&back, true);
+    (void)gfx_ctx_put_pixel(&back, 2, 2, 0xFFFFFF);
+    fb_t bad;
+    fb_reset(&bad);
+    if (fb_present(&bad, &back)) fails |= 1u << 4;
+    if (back.damage_count != 1) fails |= 1u << 4;
+    if (fb_present(&disp, &back) != true || back.damage_count != 0) fails |= 1u << 4;
+
+    /* Invalid contexts are rejected. */
+    if (fb_present(NULL, &back) || fb_present(&disp, NULL) ||
+        fb_present(&bad, NULL)) fails |= 1u << 5;
+    if (fb_copy_rect(&disp, -1, 0, &back, 0, 0, 2, 2)) fails |= 1u << 5;
+    if (fb_copy_rect(&disp, BB_W - 1, 0, &back, 0, 0, 2, 2)) fails |= 1u << 5;
+
+    /* Presentation converts between channel layouts. */
+    bb_setup(&disp, &back, FB_FORMAT_BGR);
+    (void)gfx_ctx_put_pixel(&back, 1, 1, 0xFF0000);
+    if (!fb_present(&disp, &back)) fails |= 1u << 6;
+    if (bb_get(&disp, 1, 1) != 0x00FF0000u) fails |= 1u << 6; /* red at byte 2 */
+
+    /* Live back-buffer lifecycle: draw goes to the back buffer, the live
+     * framebuffer is untouched, release returns the pages. */
+    {
+        mem_stats_t m0, m1;
+        gfx_backbuffer_release(); /* the boot already enabled it */
+        wait_threads_idle();
+        pmm_stats(&m0);
+        uint8_t *const live_base = (uint8_t *)gfx_context()->base;
+        uint8_t live_before[4];
+        memcpy(live_before, live_base, 4);
+        if (!gfx_backbuffer_init()) {
+            fails |= 1u << 7;
+        } else {
+            if (!gfx_using_backbuffer()) fails |= 1u << 7;
+            const fb_t *active = gfx_context();
+            if (active->base == live_base) fails |= 1u << 7;
+            gfx_fill_rect(0, 0, 2, 2, 0xFF00FF);
+            uint32_t backv = 0;
+            memcpy(&backv, active->base, 4);
+            if (backv != fb_pack(active, 0xFF00FF)) fails |= 1u << 7;
+            if (memcmp(live_before, live_base, 4) != 0) fails |= 1u << 7;
+            gfx_backbuffer_release();
+            if (gfx_using_backbuffer()) fails |= 1u << 7;
+            if (!gfx_present()) fails |= 1u << 7; /* direct mode: no-op success */
+        }
+        pmm_stats(&m1);
+        if (m1.alloc_pages != m0.alloc_pages) fails |= 1u << 7;
+        (void)gfx_backbuffer_init(); /* restore double buffering */
+    }
+
+    /* Sentinels around both RAM buffers are intact. */
+    for (uint32_t i = 0; i < 64; i++) {
+        if (g_bb_disp[i] != BB_SENTINEL || g_bb_disp[64 + BB_DISP_BYTES + i] != BB_SENTINEL ||
+            g_bb_back[i] != BB_SENTINEL || g_bb_back[64 + BB_BACK_BYTES + i] != BB_SENTINEL) {
+            fails |= 1u << 8;
+            break;
+        }
+    }
+
+    char detail[180];
+    if (fails == 0) {
+        ksnprintf(detail, sizeof(detail),
+                  "full/partial present with independent pitches, damage add/clip/merge/capacity overflow, failure retention, format conversion, live lifecycle + page release");
+    } else {
+        ksnprintf(detail, sizeof(detail), "failure bitmask 0x%x", fails);
+    }
+    test_report(fails == 0, "back buffer + presentation + damage", detail);
+}
 static int cmd_selftest(int argc, char **argv)
 {
     (void)argc;
@@ -5417,6 +5587,7 @@ static int cmd_selftest(int argc, char **argv)
     test_storage();
     test_fb();
     test_render();
+    test_backbuffer();
     test_partition();
     test_fs();
     test_file_io();

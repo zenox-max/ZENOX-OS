@@ -20,6 +20,8 @@
 #include "mouse.h"
 #include "input.h"
 #include "pointer.h"
+#include "shm.h"
+#include "display.h"
 #include "console_backend.h"
 #include "gfx_bench.h"
 #include "partition.h"
@@ -6098,6 +6100,159 @@ static void test_pointer(void)
     }
     test_report(fails == 0, "pointer overlay", detail);
 }
+static void test_shm_display(void)
+{
+    unsigned fails = 0;
+    mem_stats_t m0, m1;
+    shm_result_t r;
+
+    wait_threads_idle();
+    pmm_stats(&m0);
+
+    /* --- shared memory --- */
+    if (shm_create(0, paging_kernel_root(), 0, &r) != SHM_EINVAL) fails |= 1u << 0;
+    if (shm_create(SHM_MAX_BYTES + 1u, paging_kernel_root(), 0, &r) != SHM_EINVAL) fails |= 1u << 0;
+    if (shm_map(0xDEADBEEFull, paging_kernel_root(), 0, &r) != SHM_EBADF) fails |= 1u << 1;
+
+    if (shm_create(3u * PAGE_SIZE, paging_kernel_root(), 0, &r) != SHM_OK) {
+        fails |= 1u << 2;
+    } else {
+        const uint64_t handle = r.handle;
+        uint8_t *p = (uint8_t *)(uintptr_t)r.address;
+        if (r.size != 3u * PAGE_SIZE || r.refs != 1) fails |= 1u << 2;
+        memcpy(p, "hello", 6);
+        if (memcmp(p, "hello", 6) != 0) fails |= 1u << 2;
+
+        process_t *proc = process_create("shm-user");
+        if (proc == NULL) {
+            fails |= 1u << 3;
+        } else {
+            if (shm_map(handle, proc->pml4, proc->pid, &r) != SHM_OK || r.refs != 2) fails |= 1u << 3;
+            process_enter(proc);
+            if (memcmp((const void *)(uintptr_t)r.address, "hello", 6) != 0) fails |= 1u << 3;
+            process_enter(process_kernel());
+            if (shm_unmap(handle, proc->pml4, proc->pid) != SHM_OK) fails |= 1u << 4;
+            if (shm_map(handle, proc->pml4, proc->pid, &r) != SHM_OK) fails |= 1u << 4;
+            process_exit(proc);
+            (void)shm_info(handle, &r);
+            if (r.refs != 1) fails |= 1u << 4;
+        }
+        if (shm_unmap(handle, paging_kernel_root(), 0) != SHM_OK) fails |= 1u << 5;
+        if (shm_info(handle, &r) != SHM_EBADF) fails |= 1u << 5;
+    }
+
+    /* Pool bound and stale-handle protection. */
+    uint64_t handles[SHM_MAX_OBJECTS];
+    uint32_t made = 0;
+    for (; made < SHM_MAX_OBJECTS; made++) {
+        if (shm_create(PAGE_SIZE, paging_kernel_root(), 0, &r) != SHM_OK) break;
+        handles[made] = r.handle;
+    }
+    if (made != SHM_MAX_OBJECTS) fails |= 1u << 6;
+    if (shm_create(PAGE_SIZE, paging_kernel_root(), 0, &r) != SHM_EMFILE) fails |= 1u << 6;
+    for (uint32_t i = 0; i < made; i++) {
+        (void)shm_unmap(handles[i], paging_kernel_root(), 0);
+    }
+    if (shm_create(PAGE_SIZE, paging_kernel_root(), 0, &r) != SHM_OK) {
+        fails |= 1u << 6;
+    } else {
+        const uint64_t reused = r.handle;
+        bool stale_ok = true;
+        for (uint32_t i = 0; i < made; i++) {
+            if ((handles[i] & 0xFFFFFFFFu) == (reused & 0xFFFFFFFFu) &&
+                shm_info(handles[i], &r) != SHM_EBADF) stale_ok = false;
+        }
+        if (!stale_ok) {
+            kprintf("[shm] stale handle survived: reused=%llx old0=%llx\n",
+                    (unsigned long long)reused, (unsigned long long)handles[0]);
+            fails |= 1u << 7;
+        }
+        (void)shm_unmap(reused, paging_kernel_root(), 0);
+    }
+    pmm_stats(&m1);
+    if (m1.alloc_pages != m0.alloc_pages) fails |= 1u << 8;
+
+    /* --- display output --- */
+    display_info_t di;
+    if (display_info(0, &di) != DISPLAY_OK || di.width == 0 || di.bpp != 4 ||
+        di.pitch < di.width * 4 || di.owned != 0) fails |= 1u << 9;
+    if (display_acquire(0, &di) != DISPLAY_OK || di.owned != 1) {
+        fails |= 1u << 10;
+    } else {
+        shm_result_t sr;
+        if (shm_create(PAGE_SIZE, paging_kernel_root(), 0, &sr) == SHM_OK) {
+            uint8_t *src = (uint8_t *)(uintptr_t)sr.address;
+            memset(src, 0xFF, 16 * 4);
+            const int px = 8;
+            const int py = 8;
+            fb_t *live = (fb_t *)gfx_live_context();
+            uint8_t saved[4][16];
+            for (int row = 0; row < 4; row++) {
+                memcpy(saved[row], live->base + (uint64_t)(py + row) * live->pitch + (uint64_t)px * 4u, 16);
+            }
+            if (display_present(0, sr.address, 16, (uint32_t)live->format, px, py, 4, 4) != DISPLAY_OK) {
+                fails |= 1u << 11;
+            }
+            for (int row = 0; row < 4; row++) {
+                const uint32_t *q = (const uint32_t *)(const void *)(live->base + (uint64_t)(py + row) * live->pitch + (uint64_t)px * 4u);
+                for (int col = 0; col < 4; col++) {
+                    if (q[col] != 0xFFFFFFFFu) fails |= 1u << 11;
+                }
+                memcpy(live->base + (uint64_t)(py + row) * live->pitch + (uint64_t)px * 4u, saved[row], 16);
+            }
+            if (display_present(0, sr.address, 8, (uint32_t)live->format, px, py, 4, 4) != DISPLAY_EINVAL) fails |= 1u << 12;
+            if (display_present(0, sr.address, 16, (uint32_t)live->format, (int32_t)di.width - 2, py, 4, 4) != DISPLAY_EINVAL) fails |= 1u << 12;
+            if (display_present(0, sr.address, 16, 99, px, py, 4, 4) != DISPLAY_EINVAL) fails |= 1u << 12;
+            if (display_present(0, 0x1000, 16, (uint32_t)live->format, px, py, 4, 4) != DISPLAY_EINVAL) fails |= 1u << 12;
+            if (display_present(12345, sr.address, 16, (uint32_t)live->format, px, py, 4, 4) != DISPLAY_EPERM) fails |= 1u << 13;
+            (void)shm_unmap(sr.handle, paging_kernel_root(), 0);
+        } else {
+            fails |= 1u << 11;
+        }
+        /* Measured partial-present throughput (QEMU/TCG) on a 128x32 region,
+         * saved and restored exactly. */
+        shm_result_t big;
+        if (shm_create(16u * PAGE_SIZE, paging_kernel_root(), 0, &big) == SHM_OK) {
+            const int bw = 128;
+            const int bh = 32;
+            uint8_t *bsrc = (uint8_t *)(uintptr_t)big.address;
+            memset(bsrc, 0x40, (size_t)bw * bh * 4u);
+            static uint8_t saved_rows[32][128 * 4];
+            fb_t *lf = (fb_t *)gfx_live_context();
+            for (int row = 0; row < bh; row++) {
+                memcpy(saved_rows[row], lf->base + (uint64_t)(400 + row) * lf->pitch + 400u * 4u, (size_t)bw * 4u);
+            }
+            const uint64_t t0 = rdtsc();
+            const int prc = display_present(0, big.address, (uint32_t)bw * 4u, (uint32_t)lf->format,
+                                           400, 400, bw, bh);
+            const uint64_t t1 = rdtsc();
+            for (int row = 0; row < bh; row++) {
+                memcpy(lf->base + (uint64_t)(400 + row) * lf->pitch + 400u * 4u, saved_rows[row], (size_t)bw * 4u);
+            }
+            if (prc != DISPLAY_OK) fails |= 1u << 15;
+            const uint64_t khz = timer_tsc_khz();
+            if (khz != 0) {
+                const uint64_t us = (t1 - t0) * 1000u / khz;
+                kprintf("[display] %llu KiB present in %llu us\n",
+                        (unsigned long long)((bw * bh * 4) / 1024), (unsigned long long)us);
+            }
+            (void)shm_unmap(big.handle, paging_kernel_root(), 0);
+        } else {
+            fails |= 1u << 15;
+        }
+        if (display_release(0) != DISPLAY_OK) fails |= 1u << 14;
+    }
+    if (display_info(0, &di) != DISPLAY_OK || di.owned != 0) fails |= 1u << 14;
+
+    char detail[190];
+    if (fails == 0) {
+        ksnprintf(detail, sizeof(detail),
+                  "create/map across processes visible, exit cleanup, refs, pool bound, stale handles, present verified + restored, invalid requests rejected, ownership");
+    } else {
+        ksnprintf(detail, sizeof(detail), "failure bitmask 0x%x", fails);
+    }
+    test_report(fails == 0, "shared memory + display", detail);
+}
 static int cmd_selftest(int argc, char **argv)
 {
     (void)argc;
@@ -6146,6 +6301,7 @@ static int cmd_selftest(int argc, char **argv)
     test_mouse();
     test_input_ring();
     test_pointer();
+    test_shm_display();
     test_terminal();
     test_benchmarks();
     test_partition();

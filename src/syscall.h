@@ -78,7 +78,9 @@ enum {
     SYS_PIPE   = 20,
     SYS_DUP2   = 21,
     SYS_INPUT  = 22,
-    SYS_COUNT  = 23
+    SYS_SHM    = 23,
+    SYS_DISPLAY = 24,
+    SYS_COUNT  = 25
 };
 
 /* Userspace-visible metadata structures (stable ABI). */
@@ -95,6 +97,48 @@ typedef struct {
     uint32_t name_len;
     char     name[56];
 } zx_dirent_t;
+
+/* Shared-memory operations (SYS_SHM). */
+#define ZX_SHM_CREATE 0u
+#define ZX_SHM_MAP    1u
+#define ZX_SHM_UNMAP  2u
+#define ZX_SHM_INFO   3u
+
+/* Mirrored in user/zx.h; sizes are asserted on both sides. */
+typedef struct {
+    uint64_t handle;
+    uint64_t address;
+    uint64_t size;
+    uint64_t refs;
+} zx_shm_result_t;
+
+typedef struct {
+    uint32_t width;
+    uint32_t height;
+    uint32_t pitch;
+    uint32_t bpp;
+    uint32_t format;
+    uint32_t red_mask;
+    uint32_t green_mask;
+    uint32_t blue_mask;
+    uint32_t owned;
+} zx_display_info_t;
+
+typedef struct {
+    uint64_t address;
+    int32_t  x;
+    int32_t  y;
+    int32_t  w;
+    int32_t  h;
+    uint32_t pitch;
+    uint32_t format;
+} zx_display_blit_t;
+
+/* Display operations (SYS_DISPLAY). */
+#define ZX_DISPLAY_INFO    0u
+#define ZX_DISPLAY_ACQUIRE 1u
+#define ZX_DISPLAY_RELEASE 2u
+#define ZX_DISPLAY_PRESENT 3u
 
 /* Process list entry (SYS_PROCLIST); name is PROCESS_NAME_MAX = 16 bytes. */
 typedef struct {

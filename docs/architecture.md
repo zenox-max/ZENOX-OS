@@ -58,6 +58,8 @@ kernel                src/kernel.c      zenox_entry(), init order
 | Syscalls | `syscall.c/.h`, `arch/syscall.asm` | ABI, dispatcher, SYSCALL/SYSRET entry and return |
 | Console input | `console_input.c/.h` | Blocking/non-blocking console reads for kernel and user processes |
 | Input events | `input.c/.h`, `mouse.c/.h`, `pointer.c/.h` | Unified key/pointer event ring, PS/2 mouse driver, pointer overlay |
+| Shared memory | `shm.c/.h` | Refcounted shared page objects, capability handles, mapping lifecycle |
+| Display output | `display.c/.h` | Exclusive display ownership, validated user presentation |
 | Root filesystem | `rootfs.c/.h` | Single owner of the mounted root partition table and device |
 | User shell | `user/shell.c` | Ring-3 command shell (`/SHELL.ELF`) |
 | User access | `uaccess.c/.h` | User pointer validation and bounded copies |

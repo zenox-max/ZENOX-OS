@@ -14,6 +14,8 @@
 #include "console_input.h"
 #include "pipe.h"
 #include "input.h"
+#include "shm.h"
+#include "display.h"
 
 extern void syscall_entry(void);
 
@@ -505,6 +507,116 @@ static uint64_t sys_spawn(uint64_t path, uint64_t uargv, uint64_t uenvp,
     return pid;
 }
 
+static uint64_t shm_error(int rc)
+{
+    switch (rc) {
+    case SHM_EINVAL: return (uint64_t)ZX_ERR(ZX_EINVAL);
+    case SHM_ENOMEM: return (uint64_t)ZX_ERR(ZX_ENOMEM);
+    case SHM_EBADF:  return (uint64_t)ZX_ERR(ZX_EBADF);
+    case SHM_EMFILE: return (uint64_t)ZX_ERR(ZX_EMFILE);
+    default:         return (uint64_t)ZX_ERR(ZX_EIO);
+    }
+}
+
+static uint64_t display_error(int rc)
+{
+    switch (rc) {
+    case DISPLAY_OK:     return 0;
+    case DISPLAY_EPERM:  return (uint64_t)ZX_ERR(ZX_EPERM);
+    case DISPLAY_EBUSY:  return (uint64_t)ZX_ERR(ZX_EBUSY);
+    case DISPLAY_EINVAL: return (uint64_t)ZX_ERR(ZX_EINVAL);
+    default:            return (uint64_t)ZX_ERR(ZX_EIO);
+    }
+}
+
+_Static_assert(sizeof(zx_shm_result_t) == 32, "shm ABI");
+_Static_assert(sizeof(zx_display_info_t) == 36, "display info ABI");
+_Static_assert(sizeof(zx_display_blit_t) == 32, "display blit ABI");
+
+static uint64_t sys_shm(uint64_t op, uint64_t arg, uint64_t uout,
+                       uint64_t a4, uint64_t a5, uint64_t a6)
+{
+    (void)a4; (void)a5; (void)a6;
+    process_t *p = process_current();
+    if (uout != 0 && !user_range_valid(uout, sizeof(zx_shm_result_t), true)) {
+        return (uint64_t)ZX_ERR(ZX_EFAULT);
+    }
+    shm_result_t res;
+    memset(&res, 0, sizeof(res));
+    int rc;
+    switch (op) {
+    case ZX_SHM_CREATE: rc = shm_create(arg, p->pml4, p->pid, &res); break;
+    case ZX_SHM_MAP:    rc = shm_map(arg, p->pml4, p->pid, &res); break;
+    case ZX_SHM_UNMAP:  rc = shm_unmap(arg, p->pml4, p->pid); break;
+    case ZX_SHM_INFO:   rc = shm_info(arg, &res); break;
+    default:            return (uint64_t)ZX_ERR(ZX_EINVAL);
+    }
+    if (rc != SHM_OK) {
+        return shm_error(rc);
+    }
+    if (uout != 0) {
+        zx_shm_result_t out;
+        out.handle = res.handle;
+        out.address = res.address;
+        out.size = res.size;
+        out.refs = res.refs;
+        if (!copy_to_user(uout, &out, sizeof(out))) {
+            return (uint64_t)ZX_ERR(ZX_EFAULT);
+        }
+    }
+    return res.handle;
+}
+
+static uint64_t sys_display(uint64_t op, uint64_t uout, uint64_t arg,
+                            uint64_t a4, uint64_t a5, uint64_t a6)
+{
+    (void)a4; (void)a5; (void)a6;
+    process_t *p = process_current();
+    display_info_t info;
+    int rc;
+    switch (op) {
+    case ZX_DISPLAY_INFO:
+    case ZX_DISPLAY_ACQUIRE:
+        if (uout == 0 || !user_range_valid(uout, sizeof(zx_display_info_t), true)) {
+            return (uint64_t)ZX_ERR(ZX_EFAULT);
+        }
+        rc = op == ZX_DISPLAY_INFO ? display_info(p->pid, &info)
+                                  : display_acquire(p->pid, &info);
+        if (rc != DISPLAY_OK) {
+            return display_error(rc);
+        }
+        zx_display_info_t out;
+        out.width = info.width;
+        out.height = info.height;
+        out.pitch = info.pitch;
+        out.bpp = info.bpp;
+        out.format = info.format;
+        out.red_mask = info.red_mask;
+        out.green_mask = info.green_mask;
+        out.blue_mask = info.blue_mask;
+        out.owned = info.owned;
+        if (!copy_to_user(uout, &out, sizeof(out))) {
+            return (uint64_t)ZX_ERR(ZX_EFAULT);
+        }
+        return 0;
+    case ZX_DISPLAY_RELEASE:
+        return display_error(display_release(p->pid));
+    case ZX_DISPLAY_PRESENT: {
+        if (arg == 0) {
+            return (uint64_t)ZX_ERR(ZX_EFAULT);
+        }
+        zx_display_blit_t blit;
+        if (!copy_from_user(&blit, arg, sizeof(blit))) {
+            return (uint64_t)ZX_ERR(ZX_EFAULT);
+        }
+        return display_error(display_present(p->pid, blit.address, blit.pitch, blit.format,
+                                             blit.x, blit.y, blit.w, blit.h));
+    }
+    default:
+        return (uint64_t)ZX_ERR(ZX_EINVAL);
+    }
+}
+
 static uint64_t sys_input(uint64_t ubuf, uint64_t max, uint64_t a3,
                           uint64_t a4, uint64_t a5, uint64_t a6)
 {
@@ -790,4 +902,6 @@ void syscall_init(void)
     syscall_register(SYS_PIPE,   "pipe",   sys_pipe);
     syscall_register(SYS_DUP2,   "dup2",   sys_dup2);
     syscall_register(SYS_INPUT,  "input",  sys_input);
+    syscall_register(SYS_SHM,    "shm",    sys_shm);
+    syscall_register(SYS_DISPLAY, "display", sys_display);
 }

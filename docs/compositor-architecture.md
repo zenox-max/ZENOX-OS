@@ -1,7 +1,10 @@
 # ZenoxOS Windowing and Compositor Architecture
 
-Status: M7.3.0 - **audit and proposal only**. Nothing described here as
-"proposed" is implemented.
+Status: M7.3.0 audit, updated by M7.3.1. The kernel mechanisms proposed in
+section 4.9 - shared memory (`SYS_SHM = 23`) and display output
+(`SYS_DISPLAY = 24`) - are now **implemented and tested** (see
+`docs/shared-memory-display.md`). The compositor, window manager and protocols
+remain **proposed**.
 
 ## 1. Purpose
 

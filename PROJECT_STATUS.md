@@ -573,6 +573,32 @@ Findings and the proposed architecture are in `docs/compositor-architecture.md`.
 - Desktop identity: ZenoxOS keeps its own identity; Nothing-inspired styling
   remains an optional style, never a kernel or framebuffer dependency.
 
+## M7.3.1 summary
+
+- **Shared memory** (`src/shm.c/.h`, `SYS_SHM = 23`): bounded pool (8 objects,
+  16 mappings, 8 MiB each) of contiguous PMM runs, generation-tagged capability
+  handles (never zero), idempotent mapping, refcounted per mapping, released
+  before address-space teardown, stale handles rejected after slot reuse.
+- **Display output** (`src/display.c/.h`, `SYS_DISPLAY = 24`): display info,
+  exclusive single-owner capability (pids never reused), validated bounded
+  presentation from user buffers through the live framebuffer context, with
+  the pointer overlay refreshed afterwards.
+- **User ABI**: `zx_shm_result_t` (32 B), `zx_display_info_t` (36 B),
+  `zx_display_blit_t` (32 B), mirrored in the kernel and user headers with
+  static asserts; runtime wrappers `zx_shm`, `zx_display`,
+  `zx_display_present`.
+- **Tests**: kernel suite `shared memory + display` (cross-process visibility,
+  exit cleanup, refs, pool bound, stale handles, PMM restoration, verified and
+  restored on-screen present, invalid requests, ownership, throughput) and the
+  ring-3 `/SHMTEST.ELF` (parent/child sharing, display info/acquire/present/
+  release, invalid requests).
+- **Measurements**: kernel 286,720 -> 294,400 bytes (+7,680, within the
+  ~12 KiB target); ISO 643,072 -> 659,456 bytes; static RAM ~9 KiB (object and
+  mapping tables, 8 KiB presentation bounce row); 16 KiB partial present
+  measured at 224 us (~71 MiB/s) under QEMU/TCG; no new dependency.
+- Documented in `docs/shared-memory-display.md`; the compositor architecture
+  document marks these kernel mechanisms as implemented.
+
 ## Build status
 
 - `.\build.ps1` - **passing**. Produces

@@ -18,6 +18,8 @@
 #include "block.h"
 #include "virtio_blk.h"
 #include "pipe.h"
+#include "shm.h"
+#include "display.h"
 #include "input.h"
 #include "mouse.h"
 #include "vfs.h"
@@ -157,6 +159,8 @@ void kernel_main(const boot_info_t *info)
     pci_init();
     block_init();
     pipe_init();
+    shm_init();
+    display_init();
     vfs_init();
     (void)fat_register();
 

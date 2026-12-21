@@ -128,6 +128,7 @@ build.ps1, run.ps1   build and run entry points
 - [docs/partition-management.md](docs/partition-management.md) - GPT/MBR parsing and bounded partition devices.
 - [docs/vfs-architecture.md](docs/vfs-architecture.md) - VFS object model, mounts and path resolution.
 - [docs/ipc-pipes.md](docs/ipc-pipes.md) - anonymous pipes, descriptor kinds and shell pipelines.
+- [docs/shared-memory-display.md](docs/shared-memory-display.md) - shared memory and user display output ABI.
 - [docs/fat-filesystem.md](docs/fat-filesystem.md) - read-only FAT12/16/32 driver.
 - [docs/smp.md](docs/smp.md) - processor discovery and parked-AP policy.
 - [docs/cpp-freestanding-plan.md](docs/cpp-freestanding-plan.md) - decisions for the C++ foundation.

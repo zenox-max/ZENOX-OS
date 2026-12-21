@@ -1,6 +1,7 @@
 #include "process.h"
 #include "elf.h"
 #include "vfs.h"
+#include "shm.h"
 #include "memory.h"
 #include "thread.h"
 #include "io.h"
@@ -305,6 +306,7 @@ void process_destroy(process_t *p)
     }
     fd_close_all(&p->fds);
     if (p->pml4 != 0) {
+        shm_release_process(p->pid, p->pml4);
         paging_destroy_address_space(p->pml4);
         p->pml4 = 0;
     }
@@ -350,6 +352,7 @@ void process_reap(process_t *p)
             }
         }
         fd_close_all(&p->fds);
+        shm_release_process(p->pid, p->pml4);
         paging_destroy_address_space(p->pml4);
         p->pml4 = 0;
         p->mapped_pages = 0;

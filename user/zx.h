@@ -39,6 +39,53 @@ typedef signed int zx_i32;
 #define ZX_SYS_PIPE      20
 #define ZX_SYS_DUP2      21
 #define ZX_SYS_INPUT     22
+#define ZX_SYS_SHM       23
+#define ZX_SYS_DISPLAY   24
+
+/* Shared memory (SYS_SHM): mirrored from the kernel, layout asserted. */
+#define ZX_SHM_CREATE 0u
+#define ZX_SHM_MAP    1u
+#define ZX_SHM_UNMAP  2u
+#define ZX_SHM_INFO   3u
+
+typedef struct {
+    zx_u64 handle;
+    zx_u64 address;
+    zx_u64 size;
+    zx_u64 refs;
+} zx_shm_result_t;
+
+/* Display output (SYS_DISPLAY). */
+#define ZX_DISPLAY_INFO    0u
+#define ZX_DISPLAY_ACQUIRE 1u
+#define ZX_DISPLAY_RELEASE 2u
+#define ZX_DISPLAY_PRESENT 3u
+
+typedef struct {
+    zx_u32 width;
+    zx_u32 height;
+    zx_u32 pitch;
+    zx_u32 bpp;
+    zx_u32 format;
+    zx_u32 red_mask;
+    zx_u32 green_mask;
+    zx_u32 blue_mask;
+    zx_u32 owned;
+} zx_display_info_t;
+
+typedef struct {
+    zx_u64 address;
+    zx_i32 x;
+    zx_i32 y;
+    zx_i32 w;
+    zx_i32 h;
+    zx_u32 pitch;
+    zx_u32 format;
+} zx_display_blit_t;
+
+_Static_assert(sizeof(zx_shm_result_t) == 32, "shm ABI");
+_Static_assert(sizeof(zx_display_info_t) == 36, "display info ABI");
+_Static_assert(sizeof(zx_display_blit_t) == 32, "display blit ABI");
 
 /* Unified input events (layout identical to the kernel's input_event_t). */
 #define ZX_INPUT_KEY     1u
@@ -160,3 +207,6 @@ long zx_dup2(int oldfd, int newfd);
 long zx_proclist(zx_procinfo_t *buf, zx_u64 max);
 long zx_info(zx_u64 field);
 long zx_input_read(zx_input_event_t *buf, zx_u64 max);
+long zx_shm(zx_u64 op, zx_u64 arg, zx_shm_result_t *out);
+long zx_display(zx_u64 op, zx_display_info_t *out);
+long zx_display_present(const zx_display_blit_t *blit);

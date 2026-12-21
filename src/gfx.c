@@ -116,6 +116,13 @@ void gfx_set_present_hooks(void (*before)(fb_t *target), void (*after)(void))
     g_present_after = after;
 }
 
+void gfx_live_modified(void)
+{
+    if (g_present_after != NULL) {
+        g_present_after();
+    }
+}
+
 bool gfx_present(void)
 {
     if (g_present_before != NULL) {

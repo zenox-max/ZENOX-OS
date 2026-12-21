@@ -185,6 +185,24 @@ long zx_input_read(zx_input_event_t *buf, zx_u64 max)
     return zx_syscall(ZX_SYS_INPUT, (long)(zx_u64)buf, (long)max, 0, 0, 0, 0);
 }
 
+long zx_shm(zx_u64 op, zx_u64 arg, zx_shm_result_t *out)
+{
+    return zx_syscall(ZX_SYS_SHM, (long)op, (long)arg, (long)(zx_u64)out, 0, 0, 0);
+}
+
+long zx_display(zx_u64 op, zx_display_info_t *out)
+{
+    return zx_syscall(ZX_SYS_DISPLAY, (long)op, (long)(zx_u64)out, 0, 0, 0, 0);
+}
+
+long zx_display_present(const zx_display_blit_t *blit)
+{
+    if (blit == 0) {
+        return -ZX_EINVAL;
+    }
+    return zx_syscall(ZX_SYS_DISPLAY, ZX_DISPLAY_PRESENT, 0, (long)(zx_u64)blit, 0, 0, 0);
+}
+
 long zx_info(zx_u64 field)
 {
     return zx_syscall(ZX_SYS_INFO, (long)field, 0, 0, 0, 0, 0);

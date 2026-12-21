@@ -384,6 +384,7 @@ def main():
                 ("ls /", "TMPD"),
                 ("rmdir /TMPD", None),
                 ("stat /HELLO.TXT", "size="),
+                ("SHMTEST.ELF", "shmtest: all checks passed"),
                 ("ARGS.ELF p1 | CAT.ELF", 'argv[1]="p1"'),
                 ("ARGS.ELF p2 | CAT.ELF | CAT.ELF", 'argv[1]="p2"'),
                 ("echo hi |", "syntax error"),

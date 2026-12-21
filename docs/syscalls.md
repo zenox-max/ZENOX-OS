@@ -123,6 +123,8 @@ prints a diagnostic and kills the process instead of panicking.
 | 20 | `pipe` | int fds[2] | 0 |
 | 21 | `dup2` | oldfd, newfd | newfd |
 | 22 | `input` | zx_input_event_t *, max | event count (0 = empty) |
+| 23 | `shm` | op, arg, zx_shm_result_t * | handle (0 for unmap) |
+| 24 | `display` | op, out/arg, arg | 0 |
 
 `SYS_WRITE` (2) serves fd 1 (console) and open file descriptors.
 
@@ -147,6 +149,35 @@ allocated from 3 upward in a per-process table of `FD_MAX = 16` entries, reusing
 the lowest free slot. Each descriptor owns one reference to a VFS file; the
 opening reference is released once the descriptor owns it. All descriptors are
 closed when the process is destroyed.
+
+## Shared memory and display (M7.3.1)
+
+`shm(op, arg, out)` with `op` in `CREATE(0)`, `MAP(1)`, `UNMAP(2)`, `INFO(3)`:
+
+```c
+typedef struct { uint64_t handle, address, size, refs; } zx_shm_result_t; /* 32 B */
+```
+
+`CREATE` takes a size in `arg` (1 byte..8 MiB) and returns a non-zero
+capability handle; `MAP` maps an existing handle (idempotent); `UNMAP` removes
+the caller's mapping; `INFO` reports size and reference count. Mappings are
+writable user pages (`U/S=1`, `NX`) at 64 TiB + 1 GiB. Errors: `EINVAL`,
+`ENOMEM`, `EBADF`, `EMFILE`, `EFAULT`. Details: `docs/shared-memory-display.md`.
+
+`display(op, out, arg)` with `op` in `INFO(0)`, `ACQUIRE(1)`, `RELEASE(2)`,
+`PRESENT(3)`:
+
+```c
+typedef struct { uint32_t width, height, pitch, bpp, format,
+                 red_mask, green_mask, blue_mask, owned; } zx_display_info_t; /* 36 B */
+typedef struct { uint64_t address; int32_t x, y, w, h;
+                 uint32_t pitch, format; } zx_display_blit_t;                    /* 32 B */
+```
+
+Exclusive ownership (`ACQUIRE`/`RELEASE`, `-EBUSY` when a live process owns
+it); `PRESENT` requires ownership (`-EPERM` otherwise), a rectangle fully
+inside the display, a matching format and `pitch >= w*4` (`-EINVAL`
+otherwise). The kernel copies from the validated user buffer row by row.
 
 ## Known limitations
 

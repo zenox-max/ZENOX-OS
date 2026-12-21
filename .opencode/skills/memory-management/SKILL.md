@@ -30,6 +30,17 @@ memory budget. The system must stay comfortable at 2 GB and scale up.
 - Tests: selftest suites for PMM, heap, paging and protection; boot matrix at
   256 MiB, 2 GiB and 5 GiB.
 
+## Current implementation (M7.3.1: shared memory)
+
+- `src/shm.c`: bounded pool of contiguous PMM runs, refcounted per mapping,
+  mapped into the user window as writable user pages (`U/S=1`, `NX`).
+- Handles are `(generation << 32) | slot` capabilities; the generation is
+  preserved across slot reuse and is never zero.
+- Shared pages are owned by the object: `shm_release_process()` must run
+  **before** `paging_destroy_address_space()`, or the address-space teardown
+  would free pages that belong to another process.
+- Single CPU: state changes run with interrupts disabled.
+
 ## Engineering responsibilities
 
 - Consume the firmware memory map safely and own all physical frames.

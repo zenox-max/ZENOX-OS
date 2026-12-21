@@ -27,6 +27,8 @@ bool gfx_present(void);
 /* Hooks around presentation: `before` may add damage to the render target,
  * `after` runs once the display is up to date (used by the pointer overlay). */
 void gfx_set_present_hooks(void (*before)(fb_t *target), void (*after)(void));
+/* Notifies overlays after something wrote to the live framebuffer directly. */
+void gfx_live_modified(void);
 
 /* Draws straight to the live framebuffer (used by the panic path, which must
  * never depend on the back buffer). */

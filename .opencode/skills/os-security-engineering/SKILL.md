@@ -9,6 +9,16 @@ Security is not a feature module; it is a property of every subsystem. This
 skill defines how ZenoxOS reasons about trust boundaries and how claims of
 security are verified rather than asserted.
 
+## Current implementation (M7.3.1: capabilities)
+
+- Shared memory uses capability-by-possession handles (like descriptors):
+  no enumeration call, transfer over private pipes, generation-tagged so a
+  reused slot cannot revive an old handle.
+- Display output is an exclusive single-owner capability; pids are never
+  reused, so ownership checks cannot be confused by a recycled id.
+- User pointers are validated against live page tables (TOCTOU window
+  documented); no kernel memory is ever exposed.
+
 ## Engineering responsibilities
 
 - Maintain the threat model: assets, adversaries, trust boundaries, assumptions.

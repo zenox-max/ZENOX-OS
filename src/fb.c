@@ -157,6 +157,9 @@ static uint32_t scale_channel(uint32_t c, uint8_t bits)
     if (bits == 0) {
         return 0;
     }
+    if (bits == 8) {
+        return c; /* 8-bit channels need no scaling (avoids a division) */
+    }
     const uint32_t max = (1u << bits) - 1u;
     return (uint32_t)(((uint64_t)c * max + 127u) / 255u);
 }
@@ -185,9 +188,9 @@ uint32_t fb_unpack(const fb_t *fb, uint32_t pixel)
     const uint32_t r = (pixel >> fb->red_shift) & rmax;
     const uint32_t g = (pixel >> fb->green_shift) & gmax;
     const uint32_t b = (pixel >> fb->blue_shift) & bmax;
-    const uint32_t r8 = rmax ? (r * 255u) / rmax : 0;
-    const uint32_t g8 = gmax ? (g * 255u) / gmax : 0;
-    const uint32_t b8 = bmax ? (b * 255u) / bmax : 0;
+    const uint32_t r8 = fb->red_bits == 8 ? r : (rmax ? (r * 255u) / rmax : 0);
+    const uint32_t g8 = fb->green_bits == 8 ? g : (gmax ? (g * 255u) / gmax : 0);
+    const uint32_t b8 = fb->blue_bits == 8 ? b : (bmax ? (b * 255u) / bmax : 0);
     return (r8 << 16) | (g8 << 8) | b8;
 }
 

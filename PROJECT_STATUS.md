@@ -395,6 +395,23 @@ Last updated: 2026-12-20
   RAM-backed backend + integration).
 - Documented in `docs/graphics.md`.
 
+## M7.1.5 summary
+
+- **Benchmark suite** (`src/gfx_bench.c/.h`, `gfxbench` command): fifteen
+  validated operations over RAM-backed contexts, timed with the calibrated
+  TSC (best of three). Not run at boot.
+- **Measured bottlenecks**: blending dominated (six 64-bit divisions per
+  pixel); fill, glyph spans and per-character presentation were investigated
+  with paired measurements.
+- **Kept**: 8-bit channel fast paths in `fb_pack`/`fb_unpack` (blend ~1.76 ms
+  -> ~0.94-1.33 ms across runs).
+- **Rejected and reverted**: four-pixel-store fill (measured slower: 152 us vs
+  136 us) and glyph span fast paths (no measurable gain).
+- **Low-resource audit**: 16 MiB budget (3.52 MiB at 720p, 900 pages), direct
+  fallback on failure, 4K would fall back, repeated init/release leaves the PMM
+  unchanged, damage overflow degrades to a full present.
+- Documented in `docs/graphics.md`.
+
 ## Build status
 
 - `.\build.ps1` - **passing**. Produces
@@ -407,14 +424,14 @@ Last updated: 2026-12-20
 
 | Configuration | Result |
 |---|---|
-| ESP, 256 MiB | **47/47 boot checks**, 53/53 self-tests |
-| ISO, 256 MiB | **47/47 boot checks**, 53/53 self-tests |
-| ESP, 2048 MiB | **47/47 boot checks**, 53/53 self-tests |
-| ESP, 5120 MiB (RAM above 4 GiB) | **47/47 boot checks**, 53/53 self-tests |
-| ESP, `-smp 2` | **47/47 boot checks**, 53/53 self-tests |
-| ESP, `-cpu max` | **47/47 boot checks**, 53/53 self-tests |
+| ESP, 256 MiB | **48/48 boot checks**, 54/54 self-tests |
+| ISO, 256 MiB | **48/48 boot checks**, 54/54 self-tests |
+| ESP, 2048 MiB | **48/48 boot checks**, 54/54 self-tests |
+| ESP, 5120 MiB (RAM above 4 GiB) | **48/48 boot checks**, 54/54 self-tests |
+| ESP, `-smp 2` | **48/48 boot checks**, 54/54 self-tests |
+| ESP, `-cpu max` | **48/48 boot checks**, 54/54 self-tests |
 
-The 53 kernel self-test suites include strings, framebuffer, PMM, heap
+The 54 kernel self-test suites include strings, framebuffer, PMM, heap
 (slab/large/aligned/free/reuse/double-free), IDT (256 gates), timer rate
 accuracy (APIC vs PIT), RTC, CPUID/TSC, COM1/i8042, paging, protection and
 fault recovery, ACPI, APIC + vector registry, SMP topology, kernel threads,
@@ -426,7 +443,7 @@ lifecycle stress, concurrency soak, block storage + virtio-blk, partition tables
 file descriptors + file syscalls, file lifecycle + ENOSPC + fd limits, block flush +
 write ordering, directories (mkdir + extension), unlink + rmdir, rename (file + directory), arbitrary truncation, long file names (write path),
 filesystem integrity checker, VFS hardening, filesystem stress + integrity,
-ELF execution from VFS, process lifecycle + wait, arguments + environment, user-space runtime, pipes + IPC, framebuffer manager + formats, rendering primitives, back buffer + presentation + damage, terminal core + console backend, and the C++ runtime.
+ELF execution from VFS, process lifecycle + wait, arguments + environment, user-space runtime, pipes + IPC, framebuffer manager + formats, rendering primitives, back buffer + presentation + damage, terminal core + console backend, rendering benchmarks, and the C++ runtime.
 
 ## Verified limitations
 

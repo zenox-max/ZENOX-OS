@@ -268,6 +268,78 @@ on a RAM framebuffer (glyph placement against the font bitmap, cursor
 draw/erase, line clearing, direct mode without presentation, status-bar rows
 untouched by terminal output, sentinels).
 
+## Rendering benchmarks and optimization (M7.1.5)
+
+### Methodology
+
+`src/gfx_bench.c` runs fifteen operations on RAM-backed 256x128 contexts and
+validates each result (pixel values, boundaries, damage state, sentinels). The
+`gfxbench` shell command runs the full suite; the `rendering benchmarks`
+self-test runs it at quarter scale. Nothing runs at boot.
+
+Timing uses `rdtsc()` with the boot-calibrated frequency (`timer_tsc_khz()`):
+1-cycle resolution, calibrated against the PIT over ~40 ms. Each operation is
+repeated three times and the minimum cycle count is kept; under QEMU/TCG the
+host load still moves results by 20-40%, so the ns/op figures are relative
+costs, not hardware guarantees. If the TSC is unavailable the suite still runs
+and reports cycles; the ns/op and MiB/s conversions return 0.
+
+### Representative results (TSC 2310 MHz, best of 3, low-load sample)
+
+| Operation | ns/op | MiB/s |
+|---|---|---|
+| pixel | ~320 | |
+| fill 64x64 | ~144,000 (35 ns/pixel) | 108 |
+| hline 128 | ~4,900 | 99 |
+| vline 128 | ~5,300 | 91 |
+| line diagonal | ~11,700 | 83 |
+| outline 128x64 | ~14,900 | 98 |
+| blit 64x64 | ~31,200 (7.6 ns/pixel) | 488 |
+| blend 64x64 (a=128) | ~939,000 (229 ns/pixel) | 16 |
+| glyph | ~5,000 (39 ns/pixel) | 96 |
+| terminal character | ~16,400 | |
+| present partial (16 KiB) | ~31,600 | 495 |
+| present full (128 KiB) | ~229,500 | 544 |
+| damage merge | ~110 | |
+| damage overflow | ~630 | |
+| live framebuffer fill 32x32 | ~38,600 (37 ns/pixel) | 101 |
+
+The live-framebuffer fill is timed with the 32x32 region saved and restored;
+under TCG it is as fast as RAM (MMIO latency is not modelled).
+
+### Bottlenecks and decisions
+
+- **Blending was the worst per-pixel cost** because `fb_pack`/`fb_unpack`
+  performed six 64-bit divisions per blended pixel (channel scaling). For
+  8-bit channels - every supported format - scaling is the identity.
+  **Kept:** fast paths that skip the division; blend dropped from ~1.73-1.79 ms
+  to ~0.94-1.33 ms across runs (every post-change sample is below every
+  pre-change sample).
+- **Fill was suspected** (35 ns/pixel vs 7.6 for the memcpy-based blit). A
+  four-pixel-store version was measured against the per-pixel loop in the same
+  boot: 152 us vs 136 us - **slower, rejected and reverted** (the compiler
+  already emits a single store per pixel).
+- **Glyph span fast paths** for uniform rows showed no measurable gain
+  (within noise) - **rejected and reverted**.
+- Terminal output (~16 us per character) is dominated by one glyph cell, the
+  cursor underline, damage merging and a damage-bounded presentation per
+  character; batching presentation per line would change console semantics
+  and was rejected for this stage.
+
+### Low-resource behavior
+
+The back buffer stays bounded by the 16 MiB budget: 3.52 MiB (900 PMM pages)
+at 1280x720, 8.3 MiB at 1920x1080, while a 4K mode (about 33 MiB) would exceed
+it and fall back to direct rendering. Allocation failure keeps the direct path
+and boot continues. Four repeated init/release cycles leave the PMM allocation
+count unchanged. Damage overflow degrades to one full-screen present.
+
+### Memory
+
+Benchmark storage is static: two 128 KiB framebuffers plus a 4 KiB live-fill
+save area (about 260 KiB of `.bss`). The kernel image grew by ~12 KiB for the
+suite and tests. No heap allocation is used by benchmarks or optimizations.
+
 ## Known limitations
 
 - Converting (different-format) blits into an overlapping region are best

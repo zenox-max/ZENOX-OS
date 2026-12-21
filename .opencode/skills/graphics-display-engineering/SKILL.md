@@ -83,6 +83,10 @@ repaints.
   serial.
 - Set the terminal background attribute explicitly after init: it defaults to
   black, not to the console palette background.
+- Benchmark before optimizing and keep only what a paired measurement proves:
+  take the minimum of several repetitions, prefer an A/B baseline measured in
+  the same boot, and never trade validation for speed. Report rejected
+  optimizations too.
 - Avoid per-pixel function calls in hot loops; batch spans.
 - Never draw from interrupt context.
 - Keep a clean framebuffer-only text path for early boot and panic output.

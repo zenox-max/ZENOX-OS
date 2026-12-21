@@ -18,6 +18,7 @@
 #include "fb.h"
 #include "terminal.h"
 #include "console_backend.h"
+#include "gfx_bench.h"
 #include "partition.h"
 #include "vfs.h"
 #include "rootfs.h"
@@ -68,6 +69,9 @@ static int cmd_procs(int argc, char **argv);
 static int cmd_block(int argc, char **argv);
 static int cmd_pci(int argc, char **argv);
 static int cmd_init(int argc, char **argv);
+static int cmd_gfxbench(int argc, char **argv);
+static int cmd_gfxbench(int argc, char **argv);
+
 static int cmd_rename(int argc, char **argv);
 static int cmd_run(int argc, char **argv);
 static int cmd_poweroff(int argc, char **argv);
@@ -95,6 +99,7 @@ static const cmd_t g_cmds[] = {
     { "init",     NULL,   "Mount the root filesystem and launch init",       cmd_init     },
     { "rename",   NULL,   "Rename or move a file or directory",              cmd_rename   },
     { "run",      NULL,   "Load and run an ELF64 executable from the VFS",   cmd_run      },
+    { "gfxbench", NULL,   "Run the rendering benchmark suite",              cmd_gfxbench },
     { "poweroff", "off",  "Power off the machine via ACPI",               cmd_poweroff },
     { "reboot",   NULL,   "Reset the machine",                            cmd_reboot   },
     { "selftest", NULL,   "Run the kernel self-test suite",               cmd_selftest },
@@ -590,6 +595,34 @@ static int cmd_block(int argc, char **argv)
             (unsigned long long)block_errors(), (unsigned long long)block_rejected());
     kprintf("  durability : %llu completed flush request(s)\n",
             (unsigned long long)block_flushes());
+    return 0;
+}
+
+static int cmd_gfxbench(int argc, char **argv)
+{
+    (void)argc;
+    (void)argv;
+    static gfx_bench_result_t results[GFX_BENCH_MAX];
+    uint64_t khz = 0;
+    const uint32_t n = gfx_bench_run(results, GFX_BENCH_MAX, 1, &khz);
+    kprintf("\n");
+    con_set_color(ZX_COLOR_ACCENT);
+    kprintf("Rendering benchmark");
+    con_reset_color();
+    kprintf(" (TSC %llu kHz, best of 3)\n", (unsigned long long)khz);
+    if (khz == 0) {
+        kprintf("  (TSC not calibrated: ns/op and MiB/s are unavailable)\n");
+    }
+    kprintf("  %-15s %8s %12s %10s %10s\n", "test", "iters", "cycles", "ns/op", "MiB/s");
+    for (uint32_t i = 0; i < n; i++) {
+        const gfx_bench_result_t *r = &results[i];
+        const uint64_t ns = gfx_bench_ns_per_op(r->cycles, r->iterations, khz);
+        const uint64_t bytes = r->pixels ? r->units * 4u : r->units;
+        const uint64_t mibs = gfx_bench_mib_per_s(bytes, r->cycles, khz);
+        kprintf("  %-15s %8u %12llu %10llu %10llu%s\n", r->name, (unsigned)r->iterations,
+                (unsigned long long)r->cycles, (unsigned long long)ns,
+                (unsigned long long)mibs, r->valid ? "" : "  INVALID");
+    }
     return 0;
 }
 
@@ -5524,6 +5557,13 @@ static void test_backbuffer(void)
         }
         pmm_stats(&m1);
         if (m1.alloc_pages != m0.alloc_pages) fails |= 1u << 7;
+        /* repeated initialization and release must not lose pages */
+        for (int i = 0; i < 4; i++) {
+            if (!gfx_backbuffer_init()) fails |= 1u << 7;
+            gfx_backbuffer_release();
+        }
+        pmm_stats(&m1);
+        if (m1.alloc_pages != m0.alloc_pages) fails |= 1u << 7;
         (void)gfx_backbuffer_init(); /* restore double buffering */
     }
 
@@ -5771,6 +5811,42 @@ static void test_terminal(void)
     }
     test_report(fails == 0, "terminal core + console backend", detail);
 }
+static void test_benchmarks(void)
+{
+    static gfx_bench_result_t results[GFX_BENCH_MAX];
+    unsigned fails = 0;
+    uint64_t khz = 0;
+
+    const uint32_t n = gfx_bench_run(results, GFX_BENCH_MAX, 4, &khz);
+    if (n < 8) fails |= 1u;
+    if (khz == 0) fails |= 2u;
+    for (uint32_t i = 0; i < n; i++) {
+        if (!results[i].valid || results[i].cycles == 0 || results[i].iterations == 0 ||
+            results[i].name == NULL) fails |= 4u;
+    }
+
+    /* Invalid inputs are rejected, not crashed on. */
+    if (gfx_bench_run(NULL, GFX_BENCH_MAX, 4, &khz) != 0) fails |= 8u;
+    if (gfx_bench_run(results, 0, 4, &khz) != 0) fails |= 8u;
+    /* scale 0 is treated as 1 */
+    if (gfx_bench_run(results, 1, 0, &khz) != 1 || !results[0].valid) fails |= 16u;
+    /* An unavailable timing source degrades to zero, never divides by zero. */
+    if (gfx_bench_ns_per_op(1000, 10, 0) != 0 || gfx_bench_mib_per_s(1000, 10, 0) != 0) fails |= 32u;
+    if (gfx_bench_ns_per_op(1000, 0, 1000) != 0 || gfx_bench_mib_per_s(0, 10, 1000) != 0) fails |= 32u;
+    /* Known conversions: 2310 cycles at 2310 kHz = 1 ms; 1 MiB in 1 ms = 1000 MiB/s. */
+    if (gfx_bench_ns_per_op(2310, 1, 2310) != 1000000ull) fails |= 64u;
+    if (gfx_bench_mib_per_s(1048576, 1000, 1000) != 1000ull) fails |= 64u;
+
+    char detail[170];
+    if (fails == 0) {
+        ksnprintf(detail, sizeof(detail),
+                  "%u benchmarks executed and output-validated (TSC %llu kHz), invalid inputs and missing timing source handled",
+                  (unsigned)n, (unsigned long long)khz);
+    } else {
+        ksnprintf(detail, sizeof(detail), "failure bitmask 0x%x", fails);
+    }
+    test_report(fails == 0, "rendering benchmarks", detail);
+}
 static int cmd_selftest(int argc, char **argv)
 {
     (void)argc;
@@ -5817,6 +5893,7 @@ static int cmd_selftest(int argc, char **argv)
     test_render();
     test_backbuffer();
     test_terminal();
+    test_benchmarks();
     test_partition();
     test_fs();
     test_file_io();

@@ -453,6 +453,13 @@ def main():
         out = run_cmd("rename")
         check("rename command reports usage", "usage" in out)
 
+        out = run_cmd("gfxbench")
+        check("gfxbench runs and validates", "Rendering benchmark" in out and "INVALID" not in out)
+        for bench_line in out.splitlines():
+            if any(k in bench_line for k in ("pixel", "fill", "hline", "vline", "line diag", "outline",
+                                             "blit", "blend", "glyph", "terminal", "present", "damage", "live")):
+                print("   " + bench_line.strip())
+
         out = run_cmd("block")
         check("block reports the virtio disk", "vblk0" in out and "sectors" in out and "virtio-blk" in out)
 

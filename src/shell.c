@@ -606,32 +606,42 @@ static int cmd_rename(int argc, char **argv)
 
 static partition_table_t g_init_table;
 
+static partition_table_t g_init_table;
+
+/* Mounts the first mountable FAT partition of the first usable disk at "/".
+ * Shared by `init` and `run`. */
+static int ensure_root_mounted(void)
+{
+    if (vfs_mount_count() != 0) {
+        return 0;
+    }
+    for (uint32_t d = 0; d < block_count(); d++) {
+        block_device_t *disk = block_get(d);
+        if (disk == NULL || disk->sector_count < 2) {
+            continue;
+        }
+        if (partition_scan(disk, &g_init_table) != PART_OK) {
+            continue;
+        }
+        for (uint32_t i = 0; i < g_init_table.count; i++) {
+            if (vfs_mount(&g_init_table.parts[i].dev, "/", "fat") == VFS_OK) {
+                return 0;
+            }
+        }
+    }
+    return -1;
+}
+
 static int cmd_init(int argc, char **argv)
 {
     (void)argc;
     (void)argv;
-    if (vfs_mount_count() == 0) {
-        bool mounted = false;
-        for (uint32_t d = 0; d < block_count() && !mounted; d++) {
-            block_device_t *disk = block_get(d);
-            if (disk == NULL || disk->sector_count < 2) {
-                continue;
-            }
-            if (partition_scan(disk, &g_init_table) != PART_OK) {
-                continue;
-            }
-            for (uint32_t i = 0; i < g_init_table.count && !mounted; i++) {
-                if (vfs_mount(&g_init_table.parts[i].dev, "/", "fat") == VFS_OK) {
-                    mounted = true;
-                }
-            }
-        }
-        if (!mounted) {
-            kprintf("init: cannot mount a root filesystem\n");
-            return 1;
-        }
+    if (ensure_root_mounted() != 0) {
+        kprintf("init: cannot mount a root filesystem\n");
+        return 1;
     }
-    int rc = process_spawn_path("/INIT.ELF", "init", 0, 0, NULL);
+    const char *init_argv[1] = { "/INIT.ELF" };
+    int rc = process_spawn_path_args("/INIT.ELF", "init", 1, init_argv, 0, NULL, NULL);
     if (rc != VFS_OK) {
         kprintf("init: %s (/INIT.ELF)\n", vfs_error_name(rc));
         return 1;
@@ -642,11 +652,27 @@ static int cmd_init(int argc, char **argv)
 
 static int cmd_run(int argc, char **argv)
 {
-    if (argc != 2) {
-        kprintf("usage: run <elf-path>\n");
+    if (argc < 2) {
+        kprintf("usage: run <elf-path> [args...]\n");
         return 1;
     }
-    int rc = process_spawn_path(argv[1], "exec", 0, 0, NULL);
+    if ((uint32_t)(argc - 1) > PROCESS_ARG_MAX) {
+        kprintf("run: too many arguments (max %u)\n", (unsigned)PROCESS_ARG_MAX);
+        return 1;
+    }
+    const char *child_argv[PROCESS_ARG_MAX];
+    uint32_t child_argc = 0;
+    for (int i = 1; i < argc; i++) {
+        child_argv[child_argc++] = argv[i];
+    }
+    int mrc = ensure_root_mounted();
+    if (mrc != 0) {
+        kprintf("run: cannot mount a root filesystem\n");
+        return 1;
+    }
+    static const char *const shell_env[] = { "OS=ZenoxOS", "ARCH=x86_64" };
+    int rc = process_spawn_path_args(argv[1], "exec", child_argc, child_argv,
+                                     2, shell_env, NULL);
     if (rc != VFS_OK) {
         kprintf("run: %s (%s)\n", vfs_error_name(rc), argv[1]);
         return 1;
@@ -2646,6 +2672,33 @@ static unsigned fat_check_tree(const char *root, int kind)
     return fails;
 }
 
+static partition_table_t g_root_table;
+
+static bool root_is_mounted(void)
+{
+    for (uint32_t i = 0; i < vfs_mount_count(); i++) {
+        const vfs_mount_t *m = vfs_mount_at(i);
+        if (m != NULL && strcmp(m->path, "/") == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* Idempotent root mount for tests and commands. The mount outlives every
+ * caller, so its block device must live in static storage. */
+static int ensure_test_root(void)
+{
+    if (root_is_mounted()) {
+        return VFS_OK;
+    }
+    block_device_t *disk = block_get(1);
+    if (disk == NULL || partition_scan(disk, &g_root_table) != PART_OK || g_root_table.count < 2) {
+        return VFS_EIO;
+    }
+    return vfs_mount(&g_root_table.parts[1].dev, "/", "fat");
+}
+
 static void test_fs(void)
 {
     unsigned fails = 0;
@@ -2662,7 +2715,7 @@ static void test_fs(void)
     /* Mounting the raw pattern disk must fail cleanly (invalid BPB). */
     if (block_get(0) && vfs_mount(block_get(0), "/raw", "fat") == VFS_OK) fails |= 1u << 0;
 
-    if (vfs_mount(&gpt.parts[1].dev, "/", "fat") != VFS_OK) {
+    if (ensure_test_root() != VFS_OK) {
         test_report(false, "VFS + FAT12/16/32", "cannot mount the FAT16 root");
         return;
     }
@@ -2774,7 +2827,7 @@ static void test_file_io(void)
         return;
     }
     if (vfs_mount_count() == 0) {
-        if (vfs_mount(&gpt.parts[1].dev, "/", "fat") != VFS_OK) {
+        if (ensure_test_root() != VFS_OK) {
             test_report(false, "file descriptors + file syscalls", "cannot mount the FAT16 root");
             return;
         }
@@ -3197,9 +3250,9 @@ static void test_flush(void)
         fails |= 1u << 5;
     } else {
         if (vfs_mount_count() == 0) {
-            if (vfs_mount(&gpt.parts[1].dev, "/", "fat") != VFS_OK) fails |= 1u << 5;
+            if (ensure_test_root() != VFS_OK) fails |= 1u << 5;
         }
-        block_device_t *fsdev = &gpt.parts[1].dev;
+        block_device_t *fsdev = &g_root_table.parts[1].dev;
         vfs_file_t *f = NULL;
         uint64_t before = fsdev->flush_count;
         if (vfs_open_flags("/ORDER.TXT", VFS_O_RDWR | VFS_O_CREAT | VFS_O_TRUNC, &f) != VFS_OK) {
@@ -3251,7 +3304,7 @@ static void test_mkdir(void)
         test_report(false, "directories (mkdir + extension)", "GPT fixture unusable");
         return;
     }
-    if (vfs_mount_count() == 0 && vfs_mount(&gpt.parts[1].dev, "/", "fat") != VFS_OK) {
+    if (vfs_mount_count() == 0 && ensure_test_root() != VFS_OK) {
         test_report(false, "directories (mkdir + extension)", "cannot mount FAT16 root");
         return;
     }
@@ -3410,10 +3463,10 @@ static void test_mkdir(void)
     }
 
     /* Durability ordering: a mkdir ends with a flush when supported. */
-    if (block_supports_flush(&gpt.parts[1].dev)) {
-        const uint64_t before = gpt.parts[1].dev.flush_count;
+    if (block_supports_flush(&g_root_table.parts[1].dev)) {
+        const uint64_t before = g_root_table.parts[1].dev.flush_count;
         if (vfs_mkdir("/FLUSHCHK", VFS_MODE_DIR) == VFS_OK) {
-            if (gpt.parts[1].dev.flush_count <= before || !gpt.parts[1].dev.last_was_flush) {
+            if (g_root_table.parts[1].dev.flush_count <= before || !g_root_table.parts[1].dev.last_was_flush) {
                 fails |= 1u << 13;
             }
         } else {
@@ -3443,7 +3496,7 @@ static void test_unlink(void)
         test_report(false, "unlink + rmdir", "GPT fixture unusable");
         return;
     }
-    if (vfs_mount_count() == 0 && vfs_mount(&gpt.parts[1].dev, "/", "fat") != VFS_OK) {
+    if (vfs_mount_count() == 0 && ensure_test_root() != VFS_OK) {
         test_report(false, "unlink + rmdir", "cannot mount FAT16 root");
         return;
     }
@@ -3605,12 +3658,12 @@ static void test_unlink(void)
     }
 
     /* Flush ordering, then an injected flush failure (reported, not hidden). */
-    if (block_supports_flush(&gpt.parts[1].dev)) {
+    if (block_supports_flush(&g_root_table.parts[1].dev)) {
         if (vfs_open_flags("/FL.TXT", VFS_O_RDWR | VFS_O_CREAT | VFS_O_TRUNC, &f) == VFS_OK) {
             vfs_close(f);
-            const uint64_t before = gpt.parts[1].dev.flush_count;
+            const uint64_t before = g_root_table.parts[1].dev.flush_count;
             if (vfs_unlink("/FL.TXT") == VFS_OK) {
-                if (gpt.parts[1].dev.flush_count <= before || !gpt.parts[1].dev.last_was_flush) {
+                if (g_root_table.parts[1].dev.flush_count <= before || !g_root_table.parts[1].dev.last_was_flush) {
                     fails |= 1u << 10;
                 }
             } else {
@@ -3685,7 +3738,7 @@ static void test_rename(void)
         test_report(false, "rename (file + directory)", "GPT fixture unusable");
         return;
     }
-    if (vfs_mount_count() == 0 && vfs_mount(&gpt.parts[1].dev, "/", "fat") != VFS_OK) {
+    if (vfs_mount_count() == 0 && ensure_test_root() != VFS_OK) {
         test_report(false, "rename (file + directory)", "cannot mount FAT16 root");
         return;
     }
@@ -3730,7 +3783,7 @@ static void test_rename(void)
         fails |= 1u << 3;
     } else {
         uint32_t parent = 0;
-        if (!fat_dir_dotdot(&gpt.parts[1].dev, (uint32_t)st_dir.ino, &parent) ||
+        if (!fat_dir_dotdot(&g_root_table.parts[1].dev, (uint32_t)st_dir.ino, &parent) ||
             parent != (uint32_t)st_parent.ino) fails |= 1u << 3;
     }
 
@@ -3829,7 +3882,7 @@ static void test_truncate(void)
         test_report(false, "arbitrary truncation", "GPT fixture unusable");
         return;
     }
-    if (vfs_mount_count() == 0 && vfs_mount(&gpt.parts[1].dev, "/", "fat") != VFS_OK) {
+    if (vfs_mount_count() == 0 && ensure_test_root() != VFS_OK) {
         test_report(false, "arbitrary truncation", "cannot mount FAT16 root");
         return;
     }
@@ -3953,7 +4006,7 @@ static void test_lfn(void)
         test_report(false, "long file names (write path)", "GPT fixture unusable");
         return;
     }
-    if (vfs_mount_count() == 0 && vfs_mount(&gpt.parts[1].dev, "/", "fat") != VFS_OK) {
+    if (vfs_mount_count() == 0 && ensure_test_root() != VFS_OK) {
         test_report(false, "long file names (write path)", "cannot mount FAT16 root");
         return;
     }
@@ -4051,7 +4104,7 @@ static void test_fsck(void)
         test_report(false, "filesystem integrity checker", "GPT fixture unusable");
         return;
     }
-    if (vfs_mount_count() == 0 && vfs_mount(&gpt.parts[1].dev, "/", "fat") != VFS_OK) {
+    if (vfs_mount_count() == 0 && ensure_test_root() != VFS_OK) {
         test_report(false, "filesystem integrity checker", "cannot mount FAT16 root");
         return;
     }
@@ -4132,7 +4185,7 @@ static void test_vfs_hardening(void)
         test_report(false, "VFS hardening", "GPT fixture unusable");
         return;
     }
-    if (vfs_mount_count() == 0 && vfs_mount(&gpt.parts[1].dev, "/", "fat") != VFS_OK) {
+    if (vfs_mount_count() == 0 && ensure_test_root() != VFS_OK) {
         test_report(false, "VFS hardening", "cannot mount FAT16 root");
         return;
     }
@@ -4210,7 +4263,7 @@ static void test_fs_stress(void)
         test_report(false, "filesystem stress + integrity", "GPT fixture unusable");
         return;
     }
-    if (vfs_mount_count() == 0 && vfs_mount(&gpt.parts[1].dev, "/", "fat") != VFS_OK) {
+    if (vfs_mount_count() == 0 && ensure_test_root() != VFS_OK) {
         test_report(false, "filesystem stress + integrity", "cannot mount FAT16 root");
         return;
     }
@@ -4277,7 +4330,7 @@ static void test_vfs_exec(void)
         test_report(false, "ELF execution from VFS", "GPT fixture unusable");
         return;
     }
-    if (vfs_mount_count() == 0 && vfs_mount(&gpt.parts[1].dev, "/", "fat") != VFS_OK) {
+    if (vfs_mount_count() == 0 && ensure_test_root() != VFS_OK) {
         test_report(false, "ELF execution from VFS", "cannot mount FAT16 root");
         return;
     }
@@ -4575,6 +4628,155 @@ static void test_process_lifecycle(void)
     }
     test_report(fails == 0, "process lifecycle + wait", detail);
 }
+static void test_args(void)
+{
+    unsigned fails = 0;
+
+    /* --- validation limits (kernel side, no process created) --- */
+    const char *a9[9] = { "a", "b", "c", "d", "e", "f", "g", "h", "i" };
+    const char *e9[9] = { "A=1", "B=2", "C=3", "D=4", "E=5", "F=6", "G=7", "H=8", "I=9" };
+    static char maxstr[PROCESS_ARG_STR_MAX + 1];
+    static char limitstr[PROCESS_ARG_STR_MAX];
+    static char envbuf[PROCESS_ARG_STR_MAX];
+    memset(maxstr, 'x', sizeof(maxstr) - 1); /* 128 chars: one over the limit */
+    memset(limitstr, 'z', sizeof(limitstr) - 1); /* 127 chars: exactly at the per-string limit */
+    envbuf[0] = 'K';
+    envbuf[1] = '=';
+    memset(envbuf + 2, 'y', sizeof(envbuf) - 3);
+
+    if (process_validate_args(9, a9, 0, NULL) != VFS_EINVAL) fails |= 1u << 0;
+    if (process_validate_args(0, NULL, 9, e9) != VFS_EINVAL) fails |= 1u << 0;
+    if (process_validate_args(1, a9, 0, NULL) != VFS_OK) fails |= 1u << 0; /* one arg is fine */
+    {
+        const char *longv[1] = { maxstr };
+        if (process_validate_args(1, longv, 0, NULL) != VFS_EINVAL) fails |= 1u << 0;
+    }
+    {
+        const char *nullv[1] = { NULL };
+        if (process_validate_args(1, nullv, 0, NULL) != VFS_EINVAL) fails |= 1u << 0;
+    }
+    {
+        const char *badenv1[1] = { "NOEQUALS" };
+        const char *badenv2[1] = { "=value" };
+        const char *badenv3[1] = { "1BAD=x" };
+        const char *ok_env[1] = { "EMPTY=" };
+        if (process_validate_args(0, NULL, 1, badenv1) != VFS_EINVAL) fails |= 1u << 0;
+        if (process_validate_args(0, NULL, 1, badenv2) != VFS_EINVAL) fails |= 1u << 0;
+        if (process_validate_args(0, NULL, 1, badenv3) != VFS_EINVAL) fails |= 1u << 0;
+        if (process_validate_args(0, NULL, 1, ok_env) != VFS_OK) fails |= 1u << 0;
+    }
+    {
+        /* exactly at the combined limit, then one byte over */
+        const char *eight[8] = { limitstr, limitstr, limitstr, limitstr, limitstr, limitstr, limitstr, limitstr };
+        if (process_validate_args(8, eight, 0, NULL) != VFS_OK) fails |= 1u << 1;
+        const char *env1[1] = { "A=" };
+        if (process_validate_args(8, eight, 1, env1) != VFS_EINVAL) fails |= 1u << 1;
+    }
+
+    /* --- initial stack layout, verified by the kernel itself --- */
+    process_t *p = process_create("args-layout");
+    if (p == NULL) {
+        fails |= 1u << 2;
+    } else {
+        const uint64_t stack_base = PAGING_USER_BASE + PAGING_USER_WINDOW - USER_STACK_PAGES * PAGE_SIZE;
+        bool ok = true;
+        for (uint32_t i = 0; i < USER_STACK_PAGES; i++) {
+            if (!process_map_page(p, stack_base + (uint64_t)i * PAGE_SIZE, PTE_WRITE | PTE_NX)) {
+                ok = false;
+            }
+        }
+        p->stack_top = stack_base + USER_STACK_PAGES * PAGE_SIZE;
+        const char *av[3] = { "/ARGS.ELF", "alpha", "beta gamma" };
+        const char *ev[2] = { "OS=ZenoxOS", "EMPTY=" };
+        if (!ok || process_setup_args(p, 3, av, 2, ev) != VFS_OK) {
+            fails |= 1u << 2;
+        } else {
+            const uint64_t rsp = p->initial_rsp;
+            if ((rsp & 15u) != 8u) fails |= 1u << 3; /* documented alignment */
+            uint64_t argc = 0;
+            uint64_t aptr[4] = { 0 };
+            uint64_t eptr[3] = { 0 };
+            char s[32];
+            read_process_va(p, rsp, &argc, 8);
+            read_process_va(p, rsp + 8, aptr, sizeof(aptr));
+            read_process_va(p, rsp + 8 + sizeof(aptr), eptr, sizeof(eptr));
+            if (argc != 3 || aptr[3] != 0 || eptr[2] != 0) {
+                kprintf("[args] rsp=%p argc=%llu a3=%llx e2=%llx\n", (void *)(uintptr_t)rsp,
+                        (unsigned long long)argc, (unsigned long long)aptr[3], (unsigned long long)eptr[2]);
+                fails |= 1u << 3;
+            }
+            memset(s, 0, sizeof(s));
+            read_process_va(p, aptr[1], s, 6);
+            if (memcmp(s, "alpha", 6) != 0) fails |= 1u << 3;
+            memset(s, 0, sizeof(s));
+            read_process_va(p, aptr[2], s, 11);
+            if (memcmp(s, "beta gamma", 11) != 0) fails |= 1u << 3;
+            memset(s, 0, sizeof(s));
+            read_process_va(p, eptr[1], s, 7);
+            if (memcmp(s, "EMPTY=", 7) != 0) fails |= 1u << 3;
+        }
+        process_exit(p);
+    }
+
+    /* --- end to end in ring 3 through the VFS executable path --- */
+    if (vfs_mount_count() == 0) {
+        partition_table_t gpt;
+        if (partition_scan(block_get(1), &gpt) == PART_OK && gpt.count >= 1) {
+            (void)ensure_test_root();
+        }
+    }
+
+    static const struct {
+        uint32_t argc;
+        const char *argv[4];
+        uint32_t envc;
+        const char *envp[3];
+    } cases[] = {
+        { 1, { "/ARGS.ELF", NULL, NULL, NULL }, 0, { NULL, NULL, NULL } },
+        { 3, { "/ARGS.ELF", "alpha", "beta gamma", NULL }, 2, { "OS=ZenoxOS", "EMPTY=", NULL } },
+        { 2, { "/ARGS.ELF", "", NULL, NULL }, 1, { "K=V", NULL, NULL } },
+        { 2, { "/ARGS.ELF", "with space", NULL, NULL }, 0, { NULL, NULL, NULL } },
+    };
+    for (uint32_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        const uint32_t rec = process_exit_record_count();
+        if (process_spawn_path_args("/ARGS.ELF", "args-exec", cases[i].argc, cases[i].argv,
+                                    cases[i].envc, cases[i].envp, NULL) != VFS_OK) {
+            fails |= 1u << 4;
+            continue;
+        }
+        if (!wait_exit_records(rec + 1, 300)) {
+            fails |= 1u << 4;
+            continue;
+        }
+        const process_exit_record_t *r = process_exit_record(rec);
+        if (r == NULL || !r->valid || r->status != 0) fails |= 1u << 4;
+    }
+
+    /* --- repeated execution does not leak pages --- */
+    mem_stats_t m1, m2;
+    wait_threads_idle();
+    pmm_stats(&m1);
+    {
+        const uint32_t rec = process_exit_record_count();
+        if (process_spawn_path_args("/ARGS.ELF", "args-rep", 2, cases[1].argv + 1,
+                                    2, cases[1].envp, NULL) == VFS_OK) {
+            (void)wait_exit_records(rec + 1, 300);
+        }
+    }
+    wait_threads_idle();
+    pmm_stats(&m2);
+    if (m1.free_pages != m2.free_pages) fails |= 1u << 5;
+    if (process_count() != 1) fails |= 1u << 5;
+
+    char detail[190];
+    if (fails == 0) {
+        ksnprintf(detail, sizeof(detail),
+                  "limits (counts/length/combined/env format), stack layout + alignment verified, ring-3 argc/argv/envp verified for 4 cases, no page leak");
+    } else {
+        ksnprintf(detail, sizeof(detail), "failure bitmask 0x%x", fails);
+    }
+    test_report(fails == 0, "arguments + environment", detail);
+}
 static int cmd_selftest(int argc, char **argv)
 {
     (void)argc;
@@ -4632,6 +4834,7 @@ static int cmd_selftest(int argc, char **argv)
     test_fs_stress();
     test_vfs_exec();
     test_process_lifecycle();
+    test_args();
 
     int cpp_failures = cpp_selftest();
     char cpp_detail[64];

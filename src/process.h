@@ -12,7 +12,13 @@ extern "C" {
 
 #define PROCESS_MAX       8
 #define PROCESS_NAME_MAX  16
-#define USER_STACK_PAGES  4
+#define USER_STACK_PAGES  8
+
+/* Initial argument/environment limits. */
+#define PROCESS_ARG_MAX       8    /* argv entries, including argv[0] */
+#define PROCESS_ENV_MAX       8
+#define PROCESS_ARG_STR_MAX   128  /* including the terminating NUL    */
+#define PROCESS_ARGS_BYTES_MAX 1024 /* combined strings, NULs included */
 
 /* Lifecycle states. UNUSED is the only state a slot can leave; EXITED is a
  * zombie that keeps its pid/status until its parent waits (or it is orphaned
@@ -38,6 +44,7 @@ typedef struct process {
     uint64_t mode;          /* user program mode argument                     */
     uint64_t probe;         /* user program probe argument                    */
     uint64_t aux;           /* user program third argument                    */
+    uint64_t initial_rsp;   /* entry stack pointer (argc block)               */
     int64_t  exit_status;
     uint32_t exit_valid;
     uint32_t parent_pid;
@@ -75,6 +82,19 @@ bool process_spawn_user(const char *name, const void *elf, size_t size,
  * VFS_ENOENT / VFS_EINVAL / VFS_ENOEXEC / VFS_ENOMEM / VFS_EIO. */
 int  process_spawn_path(const char *path, const char *name, uint64_t mode,
                         uint64_t probe, uint64_t *canary_out);
+/* Full VFS spawn interface: argv[0] is conventionally the executable path. */
+int  process_spawn_path_args(const char *path, const char *name,
+                             uint32_t argc, const char *const *argv,
+                             uint32_t envc, const char *const *envp,
+                             uint64_t *canary_out);
+/* Writes the initial user stack block (argc/argv/envp/strings) into a process
+ * whose user stack is already mapped and sets initial_rsp. */
+int  process_setup_args(process_t *p, uint32_t argc, const char *const *argv,
+                        uint32_t envc, const char *const *envp);
+/* Validates counts, pointers, lengths, environment entries and the combined
+ * size without touching any process. */
+int  process_validate_args(uint32_t argc, const char *const *argv,
+                           uint32_t envc, const char *const *envp);
 
 void process_record_exit(process_t *p, uint64_t status);
 /* Records the exit status and wakes waiters (called on the exiting thread). */

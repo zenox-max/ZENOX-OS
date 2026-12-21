@@ -100,7 +100,7 @@ Write-Host "Assembler : $(& $Nasm -v)"
 $UserDir = Join-Path $Root 'user'
 $UserOut = Join-Path $BuildDir 'user'
 New-Item -ItemType Directory -Force -Path $UserOut | Out-Null
-foreach ($prog in 'hello', 'init') {
+foreach ($prog in 'hello', 'init', 'args') {
     $UserObj = Join-Path $UserOut ($prog + '.o')
     $UserElf = Join-Path $UserOut ($prog + '.elf')
     & $Clang --target=x86_64-unknown-elf -ffreestanding -fno-stack-protector -mno-red-zone `

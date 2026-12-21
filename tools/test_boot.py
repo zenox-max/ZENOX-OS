@@ -391,6 +391,24 @@ def main():
         if m:
             print("    selftest summary: %s passed, %s failed" % (m.group(1), m.group(2)))
 
+        mark = ser.mark()
+        ser.send(b"run /ARGS.ELF alpha beta\n")
+        ser.wait_for(PROMPT, mark=mark, timeout=30)
+        try:
+            ser.wait_for('argv[1]="alpha"', mark=mark, timeout=10)
+            check("run passes arguments to the program", True)
+        except TimeoutError:
+            check("run passes arguments to the program", False, "no argv echo")
+
+        mark = ser.mark()
+        ser.send(b'run /ARGS.ELF "two words"\n')
+        ser.wait_for(PROMPT, mark=mark, timeout=30)
+        try:
+            ser.wait_for('argv[1]="two words"', mark=mark, timeout=10)
+            check("run supports quoted arguments", True)
+        except TimeoutError:
+            check("run supports quoted arguments", False, "no quoted argv echo")
+
         # ---- PS/2 keyboard path via the QEMU monitor (sendkey) ----
         mon = QemuMonitor(args.monitor_port)
         kbd_mark = ser.mark()

@@ -29,6 +29,103 @@ static uint32_t g_exit_record_count;
 extern void enter_user_mode(uint64_t rip, uint64_t rsp, uint64_t arg1, uint64_t arg2,
                             uint64_t arg3) __attribute__((noreturn));
 
+static bool process_spawn_image(const char *name, const void *elf, size_t size,
+                                uint32_t argc, const char *const *argv,
+                                uint32_t envc, const char *const *envp,
+                                uint64_t mode, uint64_t probe, uint64_t *canary_out);
+
+#define PROCESS_EXEC_MAX_BYTES (256u * 1024u)
+
+static int process_spawn_path_full(const char *path, const char *name,
+                                   uint32_t argc, const char *const *argv,
+                                   uint32_t envc, const char *const *envp,
+                                   uint64_t mode, uint64_t probe, uint64_t *canary_out)
+{
+    int vrc = process_validate_args(argc, argv, envc, envp);
+    if (vrc != VFS_OK) {
+        return vrc;
+    }
+    if (path == NULL) {
+        return VFS_EINVAL;
+    }
+    vfs_file_t *file = NULL;
+    int rc = vfs_open(path, &file);
+    if (rc != VFS_OK) {
+        return rc;
+    }
+    if (file->dentry == NULL || file->dentry->inode == NULL ||
+        (file->dentry->inode->mode & VFS_MODE_DIR) != 0) {
+        vfs_close(file);
+        return VFS_EINVAL;
+    }
+    const uint64_t size = file->dentry->inode->size;
+    if (size == 0) {
+        vfs_close(file);
+        return VFS_ENOEXEC;
+    }
+    if (size > PROCESS_EXEC_MAX_BYTES) {
+        vfs_close(file);
+        return VFS_ENOMEM;
+    }
+    uint8_t *image = (uint8_t *)kmalloc((size_t)size);
+    if (image == NULL) {
+        vfs_close(file);
+        return VFS_ENOMEM;
+    }
+    size_t total = 0;
+    while (total < size) {
+        size_t got = 0;
+        rc = vfs_read(file, image + total, (size_t)(size - total), &got);
+        if (rc != VFS_OK || got == 0) {
+            if (rc == VFS_OK) {
+                rc = VFS_EIO;
+            }
+            break;
+        }
+        total += got;
+    }
+    vfs_close(file);
+    if (rc != VFS_OK || total != size) {
+        kfree(image);
+        return rc != VFS_OK ? rc : VFS_EIO;
+    }
+
+    elf_info_t info;
+    int vrc2 = (int)elf_validate(image, (size_t)size, &info);
+    if (vrc2 != ELF_OK) {
+        kfree(image);
+        return VFS_ENOEXEC;
+    }
+    const bool ok = process_spawn_image(name, image, (size_t)size, argc, argv, envc, envp,
+                                       mode, probe, canary_out);
+    kfree(image);
+    return ok ? VFS_OK : VFS_ENOMEM;
+}
+
+int process_spawn_path(const char *path, const char *name, uint64_t mode,
+                       uint64_t probe, uint64_t *canary_out)
+{
+    return process_spawn_path_full(path, name, 0, NULL, 0, NULL, mode, probe, canary_out);
+}
+
+int process_spawn_path_args(const char *path, const char *name,
+                            uint32_t argc, const char *const *argv,
+                            uint32_t envc, const char *const *envp,
+                            uint64_t *canary_out)
+{
+    return process_spawn_path_full(path, name, argc, argv, envc, envp, 0, 0, canary_out);
+}
+
+bool process_spawn_user(const char *name, const void *elf, size_t size,
+                        uint64_t mode, uint64_t probe, uint64_t *canary_out)
+{
+    return process_spawn_image(name, elf, size, 0, NULL, 0, NULL, mode, probe, canary_out);
+}
+static bool process_spawn_image(const char *name, const void *elf, size_t size,
+                                uint32_t argc, const char *const *argv,
+                                uint32_t envc, const char *const *envp,
+                                uint64_t mode, uint64_t probe, uint64_t *canary_out);
+
 void process_init(void)
 {
     memset(g_processes, 0, sizeof(g_processes));
@@ -375,72 +472,159 @@ static void user_trampoline(void *arg)
 {
     process_t *p = (process_t *)arg;
     process_enter(p);
-    enter_user_mode(p->entry, p->stack_top - 8, p->mode, p->probe, p->aux);
+    enter_user_mode(p->entry, p->initial_rsp ? p->initial_rsp : (p->stack_top - 8),
+                     p->mode, p->probe, p->aux);
     __builtin_unreachable();
 }
 
-#define PROCESS_EXEC_MAX_BYTES (256u * 1024u)
-
-int process_spawn_path(const char *path, const char *name, uint64_t mode,
-                       uint64_t probe, uint64_t *canary_out)
+/* ---------------------------------------------------------------- */
+/* Initial user stack: argc, argv[], NULL, envp[], NULL, strings     */
+/* ---------------------------------------------------------------- */
+static bool user_write(process_t *p, uint64_t va, const void *src, size_t len)
 {
-    if (path == NULL) {
+    const uint8_t *in = (const uint8_t *)src;
+    while (len > 0) {
+        page_flags_t f;
+        if (!paging_query_in(p->pml4, va & ~(uint64_t)(PAGE_SIZE - 1u), &f) ||
+            !f.present || !f.user || !f.write) {
+            return false;
+        }
+        size_t chunk = PAGE_SIZE - (size_t)(va & (PAGE_SIZE - 1u));
+        if (chunk > len) {
+            chunk = len;
+        }
+        memcpy((void *)(uintptr_t)(f.phys + (va & (PAGE_SIZE - 1u))), in, chunk);
+        in += chunk;
+        va += chunk;
+        len -= chunk;
+    }
+    return true;
+}
+
+static int validate_string_array(uint32_t count, const char *const *vec, bool env, uint64_t *total)
+{
+    if (count && vec == NULL) {
         return VFS_EINVAL;
     }
-    vfs_file_t *file = NULL;
-    int rc = vfs_open(path, &file);
+    for (uint32_t i = 0; i < count; i++) {
+        const char *s = vec[i];
+        if (s == NULL) {
+            return VFS_EINVAL;
+        }
+        const size_t len = strlen(s);
+        if (len + 1u > PROCESS_ARG_STR_MAX) {
+            return VFS_EINVAL;
+        }
+        if (env) {
+            const char *eq = strchr(s, '=');
+            if (eq == NULL || eq == s) {
+                return VFS_EINVAL; /* KEY=VALUE required, KEY non-empty */
+            }
+            const char *c = s;
+            if (!((*c >= 'A' && *c <= 'Z') || (*c >= 'a' && *c <= 'z') || *c == '_')) {
+                return VFS_EINVAL;
+            }
+            for (c++; c < eq; c++) {
+                if (!((*c >= 'A' && *c <= 'Z') || (*c >= 'a' && *c <= 'z') ||
+                      (*c >= '0' && *c <= '9') || *c == '_' || *c == '.' || *c == '-')) {
+                    return VFS_EINVAL;
+                }
+            }
+        }
+        *total += len + 1u;
+    }
+    return VFS_OK;
+}
+
+int process_validate_args(uint32_t argc, const char *const *argv,
+                          uint32_t envc, const char *const *envp)
+{
+    if (argc > PROCESS_ARG_MAX || envc > PROCESS_ENV_MAX) {
+        return VFS_EINVAL;
+    }
+    uint64_t total = 0;
+    int rc = validate_string_array(argc, argv, false, &total);
     if (rc != VFS_OK) {
         return rc;
     }
-    if (file->dentry == NULL || file->dentry->inode == NULL ||
-        (file->dentry->inode->mode & VFS_MODE_DIR) != 0) {
-        vfs_close(file);
-        return VFS_EINVAL;
+    rc = validate_string_array(envc, envp, true, &total);
+    if (rc != VFS_OK) {
+        return rc;
     }
-    const uint64_t size = file->dentry->inode->size;
-    if (size == 0) {
-        vfs_close(file);
-        return VFS_ENOEXEC;
-    }
-    if (size > PROCESS_EXEC_MAX_BYTES) {
-        vfs_close(file);
-        return VFS_ENOMEM;
-    }
-    uint8_t *image = (uint8_t *)kmalloc((size_t)size);
-    if (image == NULL) {
-        vfs_close(file);
-        return VFS_ENOMEM;
-    }
-    size_t total = 0;
-    while (total < size) {
-        size_t got = 0;
-        rc = vfs_read(file, image + total, (size_t)(size - total), &got);
-        if (rc != VFS_OK || got == 0) {
-            if (rc == VFS_OK) {
-                rc = VFS_EIO;
-            }
-            break;
-        }
-        total += got;
-    }
-    vfs_close(file);
-    if (rc != VFS_OK || total != size) {
-        kfree(image);
-        return rc != VFS_OK ? rc : VFS_EIO;
-    }
-
-    elf_info_t info;
-    if (elf_validate(image, (size_t)size, &info) != ELF_OK) {
-        kfree(image);
-        return VFS_ENOEXEC;
-    }
-    const bool ok = process_spawn_user(name, image, (size_t)size, mode, probe, canary_out);
-    kfree(image);
-    return ok ? VFS_OK : VFS_ENOMEM;
+    return total > PROCESS_ARGS_BYTES_MAX ? VFS_EINVAL : VFS_OK;
 }
 
-bool process_spawn_user(const char *name, const void *elf, size_t size,
-                        uint64_t mode, uint64_t probe, uint64_t *canary_out)
+int process_setup_args(process_t *p, uint32_t argc, const char *const *argv,
+                       uint32_t envc, const char *const *envp)
+{
+    if (p == NULL || p->stack_top == 0) {
+        return VFS_EINVAL;
+    }
+    int rc = process_validate_args(argc, argv, envc, envp);
+    if (rc != VFS_OK) {
+        return rc;
+    }
+
+    uint64_t strings_total = 0;
+    for (uint32_t i = 0; i < argc; i++) {
+        strings_total += strlen(argv[i]) + 1u;
+    }
+    for (uint32_t i = 0; i < envc; i++) {
+        strings_total += strlen(envp[i]) + 1u;
+    }
+    const uint64_t needed = 8u + ((uint64_t)argc + 1u) * 8u +
+                            ((uint64_t)envc + 1u) * 8u + strings_total;
+    const uint64_t stack_base = p->stack_top - (uint64_t)USER_STACK_PAGES * PAGE_SIZE;
+    if (needed + 16u > p->stack_top - stack_base) {
+        return VFS_EINVAL;
+    }
+
+    /* Place the block so argc is at RSP with RSP % 16 == 8 (the C call
+     * convention) and argc is immediately followed by argv. */
+    uint64_t rsp = ((p->stack_top - needed - 8u) & ~(uint64_t)15u) + 8u;
+    if (rsp < stack_base) {
+        return VFS_EINVAL;
+    }
+    uint64_t argv_va = rsp + 8u;
+    uint64_t envp_va = argv_va + ((uint64_t)argc + 1u) * 8u;
+    uint64_t str_va = envp_va + ((uint64_t)envc + 1u) * 8u;
+
+    uint64_t arg_ptrs[PROCESS_ARG_MAX];
+    uint64_t env_ptrs[PROCESS_ENV_MAX];
+    uint64_t cur = str_va;
+    for (uint32_t i = 0; i < argc; i++) {
+        const size_t len = strlen(argv[i]) + 1u;
+        if (!user_write(p, cur, argv[i], len)) {
+            return VFS_EIO;
+        }
+        arg_ptrs[i] = cur;
+        cur += len;
+    }
+    for (uint32_t i = 0; i < envc; i++) {
+        const size_t len = strlen(envp[i]) + 1u;
+        if (!user_write(p, cur, envp[i], len)) {
+            return VFS_EIO;
+        }
+        env_ptrs[i] = cur;
+        cur += len;
+    }
+
+    const uint64_t null_ptr = 0;
+    const uint64_t argc64 = argc;
+    if (!user_write(p, rsp, &argc64, 8u) ||
+        (argc && !user_write(p, argv_va, arg_ptrs, (size_t)argc * 8u)) ||
+        !user_write(p, argv_va + (uint64_t)argc * 8u, &null_ptr, 8u) ||
+        (envc && !user_write(p, envp_va, env_ptrs, (size_t)envc * 8u)) ||
+        !user_write(p, envp_va + (uint64_t)envc * 8u, &null_ptr, 8u)) {
+        return VFS_EIO;
+    }
+    p->initial_rsp = rsp;
+    return VFS_OK;
+}
+static bool process_spawn_image(const char *name, const void *elf, size_t size,
+                                uint32_t argc, const char *const *argv,
+                                uint32_t envc, const char *const *envp,
+                                uint64_t mode, uint64_t probe, uint64_t *canary_out)
 {
     const uint64_t flags = irq_save();
     process_t *p = process_create(name);
@@ -487,6 +671,11 @@ bool process_spawn_user(const char *name, const void *elf, size_t size,
     p->entry = info.entry;
     p->mode = mode;
     p->probe = probe;
+    if (process_setup_args(p, argc, argv, envc, envp) != VFS_OK) {
+        process_destroy(p);
+        irq_restore(flags);
+        return false;
+    }
 
     if (!thread_create(name, user_trampoline, p)) {
         process_destroy(p);

@@ -61,6 +61,8 @@ void fb_reset(fb_t *fb);
 
 /* Packs a 0xRRGGBB color into the pixel representation of this framebuffer. */
 uint32_t fb_pack(const fb_t *fb, uint32_t rgb);
+/* Inverse of fb_pack: a framebuffer pixel back to 0xRRGGBB. */
+uint32_t fb_unpack(const fb_t *fb, uint32_t pixel);
 
 /* Byte offset of (x, y), or ~0 when out of range or the context is invalid. */
 uint64_t fb_offset(const fb_t *fb, int x, int y);

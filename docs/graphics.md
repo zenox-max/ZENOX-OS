@@ -68,6 +68,69 @@ Validation before any access:
 `fb_put_pixel`/`fb_get_pixel`/`fb_fill_rect` only touch bytes inside
 `[base, base + size)`; rectangles are clipped to the visible area.
 
+## Context-based rendering primitives (M7.1.2)
+
+`gfx.h` exposes a renderer that takes an explicit `fb_t *`:
+
+| Function | Behavior |
+|---|---|
+| `gfx_ctx_put_pixel` | one pixel, false outside the display |
+| `gfx_ctx_fill_rect` | clipped filled rectangle, false when nothing remains |
+| `gfx_ctx_hline` / `gfx_ctx_vline` | clipped single-row/column spans |
+| `gfx_ctx_line` | integer Bresenham between two points |
+| `gfx_ctx_rect_outline` | border only, corners drawn once |
+| `gfx_ctx_blit` | rectangle copy between contexts |
+| `gfx_ctx_blend_pixel` / `gfx_ctx_blend_rect` | source-over alpha blend |
+
+All functions validate the context (`valid`, non-NULL base) and never write
+outside `[base, base+size)`.
+
+### Clipping
+
+Rectangles are clipped to `[0, width) x [0, height)` in 64-bit arithmetic
+(negative origins shrink the rectangle, over-size extents are clamped, zero or
+fully outside rectangles are rejected). Lines are clipped first with integer
+Cohen-Sutherland against the display, then rasterized with Bresenham, so
+endpoints may lie far outside without millions of iterations; all octants,
+reversed endpoints and steep slopes are handled. Rectangles and lines with
+absurd coordinates are rejected rather than overflowing.
+
+### Blitting semantics
+
+`gfx_ctx_blit(dst, dx, dy, src, sx, sy, w, h)` clips the request against both
+the source and the destination. Source and destination may have different
+dimensions, pitches and formats:
+
+- identical channel layout: raw 4-byte copies (fast path);
+- different layout: each pixel is unpacked and repacked (overlapping regions
+  across formats are not guaranteed; see limitations);
+- overlapping regions in the same buffer are copied in `memmove` order: the
+  row and column direction follows the address direction, so the result is
+  exactly as if the source region had been copied to a temporary first
+  (tested in both directions).
+
+### Alpha representation and blending
+
+Alpha is an explicit `uint8_t` argument: 0 = fully transparent, 255 = fully
+opaque. It is never taken from the framebuffer's reserved byte (the 32-bit GOP
+formats have no alpha channel). Per channel:
+
+```
+out = (src * a + dst * (255 - a) + 127) / 255
+```
+
+The destination pixel is decoded to RGB through its own masks, blended, and
+re-encoded - so RGB and BGR destinations produce the same logical color.
+Alpha 0 leaves the destination completely untouched; alpha 255 stores the
+source exactly.
+
+### Memory safety
+
+Every accessor derives its address from the validated `fb_t` and bounds-checks
+the coordinate; the test buffer is surrounded by sentinel bytes that remain
+intact after every operation. Ordinary drawing performs no allocation and never
+disables interrupts.
+
 ## Integration with the existing graphics code
 
 `gfx.c` keeps its public interface (`gfx_init`, `gfx_info`, `gfx_fill_rect`,
@@ -100,6 +163,12 @@ The boot harness additionally verifies the QEMU screenshot's dominant
 background color is the correct RGB triple (and not the swapped one).
 
 ## Known limitations
+
+- Converting (different-format) blits into an overlapping region are best
+  effort; same-format overlaps are exact.
+- Lines are clipped and drawn one pixel at a time (no thick/antialiased lines).
+- Blending is per pixel with an explicit alpha argument; there is no RGBA
+  source surface yet.
 
 - 32-bpp only; no 8/16-bpp or BltOnly modes.
 - No back buffer, damage tracking, blitting, alpha blending or compositor yet

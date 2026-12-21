@@ -341,6 +341,25 @@ Last updated: 2026-12-20
   configurations) plus a screenshot color check in the boot harness.
 - Documented in `docs/graphics.md`.
 
+## M7.1.2 summary
+
+- **Context renderer** (`src/gfx.c/.h`): explicit `fb_t *` API for pixel,
+  filled rectangle, horizontal/vertical/arbitrary lines (clipped with integer
+  Cohen-Sutherland + Bresenham), rectangle outlines, blitting and alpha
+  blending; the default-framebuffer compatibility interface is unchanged.
+- **Blitting** handles different pitches, dimensions and formats, and copies
+  overlapping same-format regions in memmove order.
+- **Alpha** is an explicit 0..255 argument (never the reserved framebuffer
+  byte): `out = (src*a + dst*(255-a) + 127)/255`, decoded/re-encoded through
+  the destination format.
+- `fb_unpack()` was added as the single inverse of the existing packing.
+- **Tests**: new `rendering primitives` suite on a RAM-backed context with
+  sentinels: exact pixel values for all primitives, every line octant,
+  reversed endpoints, boundary-crossing lines, clipping at every edge, zero
+  sizes, blits across pitches/dimensions/formats and overlapping in both
+  directions, fully transparent/opaque/partial blending in RGB and BGR.
+- Documented in `docs/graphics.md`.
+
 ## Build status
 
 - `.\build.ps1` - **passing**. Produces
@@ -353,14 +372,14 @@ Last updated: 2026-12-20
 
 | Configuration | Result |
 |---|---|
-| ESP, 256 MiB | **47/47 boot checks**, 50/50 self-tests |
-| ISO, 256 MiB | **47/47 boot checks**, 50/50 self-tests |
-| ESP, 2048 MiB | **47/47 boot checks**, 50/50 self-tests |
-| ESP, 5120 MiB (RAM above 4 GiB) | **47/47 boot checks**, 50/50 self-tests |
-| ESP, `-smp 2` | **47/47 boot checks**, 50/50 self-tests |
-| ESP, `-cpu max` | **47/47 boot checks**, 50/50 self-tests |
+| ESP, 256 MiB | **47/47 boot checks**, 51/51 self-tests |
+| ISO, 256 MiB | **47/47 boot checks**, 51/51 self-tests |
+| ESP, 2048 MiB | **47/47 boot checks**, 51/51 self-tests |
+| ESP, 5120 MiB (RAM above 4 GiB) | **47/47 boot checks**, 51/51 self-tests |
+| ESP, `-smp 2` | **47/47 boot checks**, 51/51 self-tests |
+| ESP, `-cpu max` | **47/47 boot checks**, 51/51 self-tests |
 
-The 50 kernel self-test suites include strings, framebuffer, PMM, heap
+The 51 kernel self-test suites include strings, framebuffer, PMM, heap
 (slab/large/aligned/free/reuse/double-free), IDT (256 gates), timer rate
 accuracy (APIC vs PIT), RTC, CPUID/TSC, COM1/i8042, paging, protection and
 fault recovery, ACPI, APIC + vector registry, SMP topology, kernel threads,
@@ -372,7 +391,7 @@ lifecycle stress, concurrency soak, block storage + virtio-blk, partition tables
 file descriptors + file syscalls, file lifecycle + ENOSPC + fd limits, block flush +
 write ordering, directories (mkdir + extension), unlink + rmdir, rename (file + directory), arbitrary truncation, long file names (write path),
 filesystem integrity checker, VFS hardening, filesystem stress + integrity,
-ELF execution from VFS, process lifecycle + wait, arguments + environment, user-space runtime, pipes + IPC, framebuffer manager + formats, and the C++ runtime.
+ELF execution from VFS, process lifecycle + wait, arguments + environment, user-space runtime, pipes + IPC, framebuffer manager + formats, rendering primitives, and the C++ runtime.
 
 ## Verified limitations
 

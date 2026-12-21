@@ -174,6 +174,23 @@ uint32_t fb_pack(const fb_t *fb, uint32_t rgb)
            (scale_channel(b, fb->blue_bits) << fb->blue_shift);
 }
 
+uint32_t fb_unpack(const fb_t *fb, uint32_t pixel)
+{
+    if (fb == NULL || !fb->valid) {
+        return 0;
+    }
+    const uint32_t rmax = (1u << fb->red_bits) - 1u;
+    const uint32_t gmax = (1u << fb->green_bits) - 1u;
+    const uint32_t bmax = (1u << fb->blue_bits) - 1u;
+    const uint32_t r = (pixel >> fb->red_shift) & rmax;
+    const uint32_t g = (pixel >> fb->green_shift) & gmax;
+    const uint32_t b = (pixel >> fb->blue_shift) & bmax;
+    const uint32_t r8 = rmax ? (r * 255u) / rmax : 0;
+    const uint32_t g8 = gmax ? (g * 255u) / gmax : 0;
+    const uint32_t b8 = bmax ? (b * 255u) / bmax : 0;
+    return (r8 << 16) | (g8 << 8) | b8;
+}
+
 uint64_t fb_offset(const fb_t *fb, int x, int y)
 {
     if (fb == NULL || !fb->valid || x < 0 || y < 0 ||

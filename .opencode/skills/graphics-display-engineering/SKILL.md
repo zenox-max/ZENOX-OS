@@ -67,6 +67,10 @@ repaints.
 - Always honor `stride`; never index as `width`.
 - Pack colors per the detected format; keep a single conversion function.
 - Clamp all rectangles; never write outside the framebuffer.
+- A RAM-backed test context must satisfy `size >= pitch * height`: a buffer of
+  `width * height * bpp` is too small whenever pitch exceeds width * bpp.
+- Derive test expectations from the documented memory order (for RGB, blue is
+  at byte 2), not from intuition.
 - Avoid per-pixel function calls in hot loops; batch spans.
 - Never draw from interrupt context.
 - Keep a clean framebuffer-only text path for early boot and panic output.

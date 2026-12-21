@@ -5162,6 +5162,217 @@ static void test_fb(void)
     }
     test_report(fails == 0, "framebuffer manager + formats", detail);
 }
+#define RND_W 32
+#define RND_H 16
+#define RND_BYTES (RND_W * RND_H * 4)
+#define RND_SENTINEL 0x5A
+
+static uint8_t g_rnd_ram[RND_BYTES + 128];
+static uint8_t g_rnd_src[40 * 4 + 128]; /* pitch 40 x height 4 */
+
+static uint32_t rnd_raw(const fb_t *fb, int x, int y)
+{
+    uint32_t v = 0;
+    memcpy(&v, fb->base + (uint64_t)y * fb->pitch + (uint64_t)x * 4u, 4);
+    return v;
+}
+
+static void test_render(void)
+{
+    unsigned fails = 0;
+    fb_t fb;
+    uint8_t *ram = g_rnd_ram + 64;
+    memset(g_rnd_ram, RND_SENTINEL, sizeof(g_rnd_ram));
+    memset(ram, 0, RND_BYTES);
+    if (!fb_init_ram(&fb, ram, RND_BYTES, RND_W, RND_H, RND_W * 4, FB_FORMAT_RGB, 0, 0, 0)) fails |= 1u << 0;
+
+    /* pixel */
+    if (!gfx_ctx_put_pixel(&fb, 3, 2, 0xFF0000)) fails |= 1u << 0;
+    if (rnd_raw(&fb, 3, 2) != 0x000000FFu) fails |= 1u << 0; /* memory R,G,B,X */
+    if (gfx_ctx_put_pixel(&fb, -1, 0, 0xFFFFFF) || gfx_ctx_put_pixel(&fb, RND_W, 0, 0xFFFFFF) ||
+        gfx_ctx_put_pixel(&fb, 0, RND_H, 0xFFFFFF) || gfx_ctx_put_pixel(&fb, 0, -1, 0xFFFFFF)) fails |= 1u << 0;
+
+    /* filled rectangle with clipping */
+    memset(ram, 0, RND_BYTES);
+    if (!gfx_ctx_fill_rect(&fb, 2, 2, 4, 3, 0x00FF00)) fails |= 1u << 1;
+    for (int y = 2; y < 5; y++) for (int x = 2; x < 6; x++) if (rnd_raw(&fb, x, y) != 0x0000FF00u) fails |= 1u << 1;
+    if (rnd_raw(&fb, 1, 2) != 0 || rnd_raw(&fb, 6, 2) != 0 || rnd_raw(&fb, 2, 1) != 0 || rnd_raw(&fb, 2, 5) != 0) fails |= 1u << 1;
+    if (gfx_ctx_fill_rect(&fb, 0, 0, 0, 5, 0xFFFFFF)) fails |= 1u << 1;
+    if (gfx_ctx_fill_rect(&fb, 100, 100, 5, 5, 0xFFFFFF)) fails |= 1u << 1;
+    if (!gfx_ctx_fill_rect(&fb, -5, -5, 7, 7, 0x0000FF)) fails |= 1u << 1;
+    if (rnd_raw(&fb, 0, 0) != 0x00FF0000u || rnd_raw(&fb, 1, 1) != 0x00FF0000u) fails |= 1u << 1; /* blue */
+    if (rnd_raw(&fb, 2, 0) != 0) fails |= 1u << 1;
+
+    /* horizontal and vertical lines */
+    memset(ram, 0, RND_BYTES);
+    if (!gfx_ctx_hline(&fb, 1, 1, 5, 0xFFFFFF)) fails |= 1u << 2;
+    for (int x = 1; x < 6; x++) if (rnd_raw(&fb, x, 1) != 0x00FFFFFFu) fails |= 1u << 2;
+    if (!gfx_ctx_vline(&fb, 3, 3, 4, 0xFFFFFF)) fails |= 1u << 2;
+    for (int y = 3; y < 7; y++) if (rnd_raw(&fb, 3, y) != 0x00FFFFFFu) fails |= 1u << 2;
+    if (gfx_ctx_hline(&fb, 0, 0, 0, 0xFFFFFF)) fails |= 1u << 2;
+    if (gfx_ctx_hline(&fb, -10, 2, 5, 0xFFFFFF)) fails |= 1u << 2;
+
+    /* lines: diagonal, reversed, steep, horizontal */
+    memset(ram, 0, RND_BYTES);
+    if (!gfx_ctx_line(&fb, 0, 0, 5, 5, 0xFFFFFF)) fails |= 1u << 3;
+    for (int i = 0; i <= 5; i++) if (rnd_raw(&fb, i, i) != 0x00FFFFFFu) fails |= 1u << 3;
+    if (rnd_raw(&fb, 1, 0) != 0) fails |= 1u << 3;
+    memset(ram, 0, RND_BYTES);
+    if (!gfx_ctx_line(&fb, 5, 5, 0, 0, 0xFFFFFF)) fails |= 1u << 3; /* reversed endpoints */
+    for (int i = 0; i <= 5; i++) if (rnd_raw(&fb, i, i) != 0x00FFFFFFu) fails |= 1u << 3;
+    memset(ram, 0, RND_BYTES);
+    if (!gfx_ctx_line(&fb, 2, 0, 3, 9, 0xFFFFFF)) fails |= 1u << 3; /* steep */
+    for (int y = 0; y <= 9; y++) {
+        bool row = false;
+        for (int x = 0; x < 6; x++) if (rnd_raw(&fb, x, y) != 0) row = true;
+        if (!row) fails |= 1u << 3;
+    }
+
+    /* lines clipped at the boundaries */
+    memset(ram, 0, RND_BYTES);
+    if (!gfx_ctx_line(&fb, -10, 5, 40, 5, 0xFFFFFF)) fails |= 1u << 4;
+    for (int x = 0; x < RND_W; x++) if (rnd_raw(&fb, x, 5) != 0x00FFFFFFu) fails |= 1u << 4;
+    memset(ram, 0, RND_BYTES);
+    if (!gfx_ctx_line(&fb, -5, -5, 40, 40, 0xFFFFFF)) fails |= 1u << 4;
+    for (int i = 0; i < RND_H; i++) if (rnd_raw(&fb, i, i) != 0x00FFFFFFu) fails |= 1u << 4;
+    if (gfx_ctx_line(&fb, -10, -10, -5, -5, 0xFFFFFF)) fails |= 1u << 4;
+
+    /* rectangle outline: border only */
+    memset(ram, 0, RND_BYTES);
+    if (!gfx_ctx_rect_outline(&fb, 2, 2, 6, 4, 0xFFFFFF)) fails |= 1u << 5;
+    for (int x = 2; x < 8; x++) if (rnd_raw(&fb, x, 2) != 0x00FFFFFFu || rnd_raw(&fb, x, 5) != 0x00FFFFFFu) fails |= 1u << 5;
+    for (int y = 3; y < 5; y++) if (rnd_raw(&fb, 2, y) != 0x00FFFFFFu || rnd_raw(&fb, 7, y) != 0x00FFFFFFu) fails |= 1u << 5;
+    if (rnd_raw(&fb, 4, 3) != 0 || rnd_raw(&fb, 5, 4) != 0) fails |= 1u << 5;
+    if (gfx_ctx_rect_outline(&fb, 0, 0, 0, 5, 0xFFFFFF)) fails |= 1u << 5;
+    if (!gfx_ctx_rect_outline(&fb, 1, 1, 1, 1, 0xFFFFFF) || rnd_raw(&fb, 1, 1) != 0x00FFFFFFu) fails |= 1u << 5;
+
+    /* blit between different dimensions, pitches and formats */
+    {
+        fb_t src;
+        uint8_t *sram = g_rnd_src + 64;
+        memset(g_rnd_src, RND_SENTINEL, sizeof(g_rnd_src));
+        memset(sram, 0, 8 * 4 * 4);
+        if (!fb_init_ram(&src, sram, 40 * 4, 8, 4, 40, FB_FORMAT_RGB, 0, 0, 0)) fails |= 1u << 6;
+        for (int y = 0; y < 4; y++) {
+            for (int x = 0; x < 8; x++) {
+                uint32_t v = 0x1000u + (uint32_t)(y * 8 + x);
+                memcpy(sram + y * 40 + x * 4, &v, 4);
+            }
+        }
+        memset(ram, 0, RND_BYTES);
+        if (!gfx_ctx_blit(&fb, 10, 3, &src, 1, 1, 4, 2)) fails |= 1u << 6;
+        for (int y = 0; y < 2; y++) {
+            for (int x = 0; x < 4; x++) {
+                if (rnd_raw(&fb, 10 + x, 3 + y) != 0x1000u + (uint32_t)((y + 1) * 8 + (x + 1))) fails |= 1u << 6;
+            }
+        }
+        if (rnd_raw(&fb, 9, 3) != 0 || rnd_raw(&fb, 14, 3) != 0 || rnd_raw(&fb, 10, 2) != 0 || rnd_raw(&fb, 10, 5) != 0) fails |= 1u << 6;
+
+        memset(ram, 0, RND_BYTES);
+        if (!gfx_ctx_blit(&fb, -2, -1, &src, 0, 0, 4, 3)) fails |= 1u << 6;
+        if (rnd_raw(&fb, 0, 0) != 0x1000u + 1u * 8u + 2u) fails |= 1u << 6;
+
+        /* converting blit into a BGR destination */
+        fb_t bgr;
+        if (!fb_init_ram(&bgr, ram, RND_BYTES, RND_W, RND_H, RND_W * 4, FB_FORMAT_BGR, 0, 0, 0)) fails |= 1u << 6;
+        else {
+            uint32_t v = 0x000000FFu; /* memory R byte only */
+            memcpy(sram, &v, 4);
+            memset(ram, 0, RND_BYTES);
+            if (!gfx_ctx_blit(&bgr, 0, 0, &src, 0, 0, 1, 1)) fails |= 1u << 6;
+            if (rnd_raw(&bgr, 0, 0) != 0x00FF0000u) fails |= 1u << 6; /* red moved to byte 2 */
+        }
+        for (uint32_t i = 0; i < 64; i++) if (g_rnd_src[i] != RND_SENTINEL) fails |= 1u << 6;
+    }
+
+    /* overlapping blits in one context, both directions */
+    {
+        static uint32_t before[RND_H][RND_W];
+        memset(ram, 0, RND_BYTES);
+        for (int y = 0; y < 8; y++) for (int x = 0; x < 16; x++) {
+            uint32_t v = (uint32_t)(y * 100 + x);
+            memcpy(ram + y * fb.pitch + x * 4, &v, 4);
+        }
+        for (int y = 0; y < RND_H; y++) for (int x = 0; x < RND_W; x++) before[y][x] = rnd_raw(&fb, x, y);
+        if (!gfx_ctx_blit(&fb, 4, 3, &fb, 2, 2, 6, 3)) fails |= 1u << 7;
+        for (int y = 0; y < RND_H; y++) for (int x = 0; x < RND_W; x++) {
+            uint32_t expect = before[y][x];
+            if (x >= 4 && x < 10 && y >= 3 && y < 6) expect = before[y - 1][x - 2];
+            if (rnd_raw(&fb, x, y) != expect) fails |= 1u << 7;
+        }
+        for (int y = 0; y < RND_H; y++) for (int x = 0; x < RND_W; x++) before[y][x] = rnd_raw(&fb, x, y);
+        if (!gfx_ctx_blit(&fb, 2, 2, &fb, 4, 3, 6, 3)) fails |= 1u << 7;
+        for (int y = 0; y < RND_H; y++) for (int x = 0; x < RND_W; x++) {
+            uint32_t expect = before[y][x];
+            if (x >= 2 && x < 8 && y >= 2 && y < 5) expect = before[y + 1][x + 2];
+            if (rnd_raw(&fb, x, y) != expect) fails |= 1u << 7;
+        }
+    }
+
+    /* invalid contexts */
+    {
+        fb_t bad;
+        fb_reset(&bad);
+        if (gfx_ctx_put_pixel(&bad, 0, 0, 0) || gfx_ctx_fill_rect(&bad, 0, 0, 1, 1, 0) ||
+            gfx_ctx_line(&bad, 0, 0, 1, 1, 0) || gfx_ctx_rect_outline(&bad, 0, 0, 1, 1, 0) ||
+            gfx_ctx_hline(&bad, 0, 0, 1, 0) || gfx_ctx_blit(&bad, 0, 0, &fb, 0, 0, 1, 1) ||
+            gfx_ctx_blit(&fb, 0, 0, &bad, 0, 0, 1, 1) ||
+            gfx_ctx_blend_pixel(&bad, 0, 0, 0, 128) || gfx_ctx_blend_rect(&bad, 0, 0, 1, 1, 0, 128)) fails |= 1u << 8;
+    }
+
+    /* alpha blending: 0 transparent, 255 opaque, 128 partial */
+    memset(ram, 0, RND_BYTES);
+    (void)gfx_ctx_put_pixel(&fb, 5, 5, 0x0000FF); /* blue destination */
+    if (!gfx_ctx_blend_pixel(&fb, 5, 5, 0xFF0000, 0)) fails |= 1u << 9;
+    if (rnd_raw(&fb, 5, 5) != 0x00FF0000u) fails |= 1u << 9; /* untouched blue */
+    if (!gfx_ctx_blend_pixel(&fb, 5, 5, 0xFF0000, 255)) fails |= 1u << 9;
+    if (rnd_raw(&fb, 5, 5) != 0x000000FFu) fails |= 1u << 9; /* fully red */
+    memset(ram, 0, RND_BYTES);
+    (void)gfx_ctx_put_pixel(&fb, 6, 6, 0x0000FF);
+    if (!gfx_ctx_blend_pixel(&fb, 6, 6, 0xFF0000, 128)) fails |= 1u << 9;
+    {
+        uint32_t v = rnd_raw(&fb, 6, 6);
+        uint32_t r = v & 0xFFu;
+        uint32_t g = (v >> 8) & 0xFFu;
+        uint32_t b = (v >> 16) & 0xFFu;
+        if (r != 128u || g != 0u || b != 127u) fails |= 1u << 9;
+    }
+    memset(ram, 0, RND_BYTES);
+    if (!gfx_ctx_blend_rect(&fb, 1, 1, 4, 4, 0xFFFFFF, 255)) fails |= 1u << 9;
+    if (rnd_raw(&fb, 1, 1) != 0x00FFFFFFu || rnd_raw(&fb, 4, 4) != 0x00FFFFFFu) fails |= 1u << 9;
+    if (rnd_raw(&fb, 5, 5) != 0) fails |= 1u << 9;
+
+    /* BGR destination blending keeps the same logical color */
+    {
+        fb_t bgfb;
+        if (!fb_init_ram(&bgfb, ram, RND_BYTES, RND_W, RND_H, RND_W * 4, FB_FORMAT_BGR, 0, 0, 0)) fails |= 1u << 10;
+        memset(ram, 0, RND_BYTES);
+        (void)gfx_ctx_put_pixel(&bgfb, 1, 1, 0x0000FF);
+        if (!gfx_ctx_blend_pixel(&bgfb, 1, 1, 0xFF0000, 128)) fails |= 1u << 10;
+        uint32_t v = rnd_raw(&bgfb, 1, 1);
+        uint32_t b = v & 0xFFu;
+        uint32_t g = (v >> 8) & 0xFFu;
+        uint32_t r = (v >> 16) & 0xFFu;
+        if (r != 128u || g != 0u || b != 127u) fails |= 1u << 10;
+    }
+
+    /* sentinels around the test buffer are intact */
+    for (uint32_t i = 0; i < 64; i++) {
+        if (g_rnd_ram[i] != RND_SENTINEL || g_rnd_ram[64 + RND_BYTES + i] != RND_SENTINEL) {
+            fails |= 1u << 11;
+            break;
+        }
+    }
+
+    char detail[180];
+    if (fails == 0) {
+        ksnprintf(detail, sizeof(detail),
+                  "pixel/rect/lines(all octants, clipped)/outline/blit(pitch, dims, formats, overlap)/blend(0,255,128, RGB+BGR) exact, sentinels intact");
+    } else {
+        ksnprintf(detail, sizeof(detail), "failure bitmask 0x%x", fails);
+    }
+    test_report(fails == 0, "rendering primitives", detail);
+}
 static int cmd_selftest(int argc, char **argv)
 {
     (void)argc;
@@ -5205,6 +5416,7 @@ static int cmd_selftest(int argc, char **argv)
     test_soak();
     test_storage();
     test_fb();
+    test_render();
     test_partition();
     test_fs();
     test_file_io();

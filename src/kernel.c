@@ -17,6 +17,7 @@
 #include "pci.h"
 #include "block.h"
 #include "virtio_blk.h"
+#include "pipe.h"
 #include "vfs.h"
 #include "fat.h"
 #include "syscall.h"
@@ -147,6 +148,7 @@ void kernel_main(const boot_info_t *info)
 
     pci_init();
     block_init();
+    pipe_init();
     vfs_init();
     (void)fat_register();
 

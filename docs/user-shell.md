@@ -66,6 +66,15 @@ Whitespace separates arguments; double quotes group (`echo "two words"`).
 There is no escaping, no single quotes, no variable expansion, no redirection
 and no pipes.
 
+## Pipelines
+
+`command1 | command2 [| ...]` (up to four stages, external executables only)
+connects each stage's stdout to the next stage's stdin through anonymous
+pipes. The shell closes its copies immediately, waits for every child and
+reports non-zero statuses; a stage that cannot execute closes the remaining
+ends so other stages see EOF instead of hanging. `|` is only special outside
+double quotes, and the whole pipeline is syntax-checked before anything runs.
+
 ## Process integration
 
 - Built-ins run inside the shell process.

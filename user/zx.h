@@ -36,6 +36,8 @@ typedef signed int zx_i32;
 #define ZX_SYS_WAIT      17
 #define ZX_SYS_SPAWN     18
 #define ZX_SYS_PROCLIST  19
+#define ZX_SYS_PIPE      20
+#define ZX_SYS_DUP2      21
 
 #define ZX_EPERM      1
 #define ZX_ENOENT     2
@@ -53,6 +55,7 @@ typedef signed int zx_i32;
 #define ZX_ENOSPC     28
 #define ZX_ENOSYS     38
 #define ZX_ENOTEMPTY  39
+#define ZX_EPIPE      32
 #define ZX_EFAULT     14
 
 #define ZX_O_RDONLY 0u
@@ -125,5 +128,10 @@ long zx_rmdir(const char *path);
 long zx_rename(const char *old_path, const char *new_path);
 long zx_truncate(const char *path, zx_u64 size);
 long zx_spawn(const char *path, char *const argv[], char *const envp[]);
+/* Explicit stdin/stdout descriptors (-1 keeps the console). */
+long zx_spawn_stdio(const char *path, char *const argv[], char *const envp[],
+                    int in_fd, int out_fd);
+long zx_pipe(int fds[2]);
+long zx_dup2(int oldfd, int newfd);
 long zx_proclist(zx_procinfo_t *buf, zx_u64 max);
 long zx_info(zx_u64 field);

@@ -350,6 +350,12 @@ def main():
                 ("ls /", "TMPD"),
                 ("rmdir /TMPD", None),
                 ("stat /HELLO.TXT", "size="),
+                ("ARGS.ELF p1 | CAT.ELF", 'argv[1]="p1"'),
+                ("ARGS.ELF p2 | CAT.ELF | CAT.ELF", 'argv[1]="p2"'),
+                ("echo hi |", "syntax error"),
+                ("| echo hi", "syntax error"),
+                ("MISSING.ELF | CAT.ELF", "cannot execute"),
+                ("CAT.ELF | CAT.ELF | CAT.ELF | CAT.ELF | CAT.ELF", "too many stages"),
             ]
             for cmd, expect in shell_cases:
                 mark = ser.mark()
@@ -363,6 +369,12 @@ def main():
                     check("user shell: %s" % cmd, ok)
                 else:
                     time.sleep(0.4)
+            mark = ser.mark()
+            ser.send(b"ps\necho PS_DONE\n")
+            ser.wait_for("PS_DONE", mark=mark, timeout=20)
+            ps_text = ser.since(mark)
+            check("no pipeline children left behind", "child" not in ps_text)
+
             ser.send(b"exit\n")
             try:
                 ser.wait_for(PROMPT, timeout=40)

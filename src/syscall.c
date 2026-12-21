@@ -12,6 +12,7 @@
 #include "vfs.h"
 #include "fd.h"
 #include "console_input.h"
+#include "pipe.h"
 
 extern void syscall_entry(void);
 
@@ -128,34 +129,15 @@ static uint64_t sys_write(uint64_t fd, uint64_t buf, uint64_t len,
     if (len > 4096) {
         return (uint64_t)ZX_ERR(ZX_EINVAL);
     }
-    if (fd == 1) {
-        if (len == 0) {
-            return 0;
-        }
-        char kbuf[128];
-        uint64_t done = 0;
-        while (done < len) {
-            size_t chunk = (size_t)(len - done);
-            if (chunk > sizeof(kbuf)) chunk = sizeof(kbuf);
-            if (!copy_from_user(kbuf, buf + done, chunk)) {
-                return done != 0 ? done : (uint64_t)ZX_ERR(ZX_EFAULT);
-            }
-            for (size_t i = 0; i < chunk; i++) {
-                con_putc(kbuf[i]);
-            }
-            done += chunk;
-        }
-        return done;
-    }
-
     process_t *p = process_current();
-    vfs_file_t *f = fd_get(&p->fds, (uint32_t)fd);
-    if (f == NULL) {
+    fd_entry_t *e = fd_entry(&p->fds, (uint32_t)fd);
+    if (e == NULL || e->kind == FD_KIND_FREE) {
         return (uint64_t)ZX_ERR(ZX_EBADF);
     }
     if (len == 0) {
         return 0;
     }
+
     char kbuf[256];
     uint64_t done = 0;
     while (done < len) {
@@ -164,6 +146,26 @@ static uint64_t sys_write(uint64_t fd, uint64_t buf, uint64_t len,
         if (!copy_from_user(kbuf, buf + done, chunk)) {
             return done != 0 ? done : (uint64_t)ZX_ERR(ZX_EFAULT);
         }
+        if (e->kind == FD_KIND_CONSOLE) {
+            for (size_t i = 0; i < chunk; i++) {
+                con_putc(kbuf[i]);
+            }
+            done += chunk;
+            continue;
+        }
+        if (e->kind == FD_KIND_PIPE_W) {
+            uint64_t wrote = 0;
+            int rc = pipe_write((pipe_t *)e->object, kbuf, chunk, &wrote);
+            done += wrote;
+            if (rc != PIPE_OK) {
+                return done != 0 ? done : (uint64_t)ZX_ERR(ZX_EPIPE);
+            }
+            continue;
+        }
+        if (e->kind != FD_KIND_FILE) {
+            return done != 0 ? done : (uint64_t)ZX_ERR(ZX_EBADF);
+        }
+        vfs_file_t *f = (vfs_file_t *)e->object;
         size_t wrote = 0;
         int rc = vfs_write(f, kbuf, chunk, &wrote);
         done += wrote;
@@ -220,21 +222,25 @@ static uint64_t sys_read(uint64_t fd, uint64_t buf, uint64_t len,
                          uint64_t a4, uint64_t a5, uint64_t a6)
 {
     (void)a4; (void)a5; (void)a6;
-    if (fd == 0) {
-        /* Console input: blocking, one or more characters. */
+    process_t *p = process_current();
+    fd_entry_t *e = fd_entry(&p->fds, (uint32_t)fd);
+    if (e == NULL || e->kind == FD_KIND_FREE) {
+        return (uint64_t)ZX_ERR(ZX_EBADF);
+    }
+    if (len == 0) {
+        return 0;
+    }
+    char kbuf[256];
+    if (e->kind == FD_KIND_CONSOLE) {
         if (buf == 0) {
             return (uint64_t)ZX_ERR(ZX_EINVAL);
         }
-        if (len == 0) {
-            return 0;
-        }
-        if (len > 256) {
-            len = 256;
+        if (len > sizeof(kbuf)) {
+            len = sizeof(kbuf);
         }
         if (!user_range_valid(buf, 1, true)) {
             return (uint64_t)ZX_ERR(ZX_EFAULT);
         }
-        char kbuf[256];
         int n = console_input_read(kbuf, (size_t)len);
         if (n <= 0) {
             return 0;
@@ -244,17 +250,31 @@ static uint64_t sys_read(uint64_t fd, uint64_t buf, uint64_t len,
         }
         return (uint64_t)n;
     }
-    vfs_file_t *f = fd_get(&process_current()->fds, (uint32_t)fd);
-    if (f == NULL) {
+    if (e->kind == FD_KIND_PIPE_R) {
+        if (!user_range_valid(buf, 1, true)) {
+            return (uint64_t)ZX_ERR(ZX_EFAULT);
+        }
+        uint64_t got = 0;
+        size_t chunk = len > sizeof(kbuf) ? sizeof(kbuf) : (size_t)len;
+        int rc = pipe_read((pipe_t *)e->object, kbuf, chunk, &got);
+        if (rc != PIPE_OK) {
+            return (uint64_t)ZX_ERR(ZX_EIO);
+        }
+        if (got == 0) {
+            return 0; /* EOF: every writer is gone */
+        }
+        if (!copy_to_user(buf, kbuf, got)) {
+            return (uint64_t)ZX_ERR(ZX_EFAULT);
+        }
+        return got;
+    }
+    if (e->kind != FD_KIND_FILE) {
         return (uint64_t)ZX_ERR(ZX_EBADF);
     }
-    if (len == 0) {
-        return 0;
-    }
+    vfs_file_t *f = (vfs_file_t *)e->object;
     if (len > 4096) {
         len = 4096;
     }
-    char kbuf[256];
     uint64_t total = 0;
     while (total < len) {
         size_t chunk = (size_t)(len - total);
@@ -394,7 +414,24 @@ static uint64_t sys_truncate(uint64_t path, uint64_t size, uint64_t a3,
 static uint64_t sys_spawn(uint64_t path, uint64_t uargv, uint64_t uenvp,
                           uint64_t a4, uint64_t a5, uint64_t a6)
 {
-    (void)a4; (void)a5; (void)a6;
+    (void)a6;
+    process_t *self = process_current();
+    int in_fd = -1;
+    int out_fd = -1;
+    if (a4 != ~0ull) {
+        fd_entry_t *fe = fd_entry(&self->fds, (uint32_t)a4);
+        if (a4 >= FD_MAX || fe == NULL || fe->kind == FD_KIND_FREE) {
+            return (uint64_t)ZX_ERR(ZX_EBADF);
+        }
+        in_fd = (int)a4;
+    }
+    if (a5 != ~0ull) {
+        fd_entry_t *fe = fd_entry(&self->fds, (uint32_t)a5);
+        if (a5 >= FD_MAX || fe == NULL || fe->kind == FD_KIND_FREE) {
+            return (uint64_t)ZX_ERR(ZX_EBADF);
+        }
+        out_fd = (int)a5;
+    }
     char kpath[VFS_PATH_MAX];
     int rc = copy_user_string(path, kpath, sizeof(kpath));
     if (rc != VFS_OK) {
@@ -441,8 +478,15 @@ static uint64_t sys_spawn(uint64_t path, uint64_t uargv, uint64_t uenvp,
         }
     }
 
+    process_spawn_opts_t opts;
+    opts.argc = argc;
+    opts.argv = kargv;
+    opts.envc = envc;
+    opts.envp = kenv;
+    opts.stdin_fd = in_fd;
+    opts.stdout_fd = out_fd;
     const uint64_t flags = irq_save();
-    rc = process_spawn_path_args(kpath, "child", argc, kargv, envc, kenv, NULL);
+    rc = process_spawn_path_opts(kpath, "child", &opts, NULL);
     const uint32_t pid = process_last_spawn_pid();
     irq_restore(flags);
     if (rc != VFS_OK) {
@@ -502,6 +546,49 @@ static uint64_t sys_wait(uint64_t pid, uint64_t status_ptr, uint64_t a3,
         return (uint64_t)ZX_ERR(ZX_EFAULT);
     }
     return child;
+}
+
+static uint64_t sys_pipe(uint64_t ufds, uint64_t a2, uint64_t a3,
+                         uint64_t a4, uint64_t a5, uint64_t a6)
+{
+    (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
+    if (ufds == 0 || !user_range_valid(ufds, sizeof(int) * 2u, true)) {
+        return (uint64_t)ZX_ERR(ZX_EFAULT);
+    }
+    process_t *p = process_current();
+    pipe_t *pp = pipe_create();
+    if (pp == NULL) {
+        return (uint64_t)ZX_ERR(ZX_EMFILE);
+    }
+    int rfd = fd_alloc_kind(&p->fds, FD_KIND_PIPE_R, pp);
+    if (rfd < 0) {
+        return (uint64_t)ZX_ERR(ZX_EMFILE);
+    }
+    pipe_ref_read(pp);
+    int wfd = fd_alloc_kind(&p->fds, FD_KIND_PIPE_W, pp);
+    if (wfd < 0) {
+        (void)fd_close(&p->fds, (uint32_t)rfd);
+        return (uint64_t)ZX_ERR(ZX_EMFILE);
+    }
+    pipe_ref_write(pp);
+    int fds[2] = { rfd, wfd };
+    if (!copy_to_user(ufds, fds, sizeof(fds))) {
+        (void)fd_close(&p->fds, (uint32_t)rfd);
+        (void)fd_close(&p->fds, (uint32_t)wfd);
+        return (uint64_t)ZX_ERR(ZX_EFAULT);
+    }
+    return 0;
+}
+
+static uint64_t sys_dup2(uint64_t oldfd, uint64_t newfd, uint64_t a3,
+                         uint64_t a4, uint64_t a5, uint64_t a6)
+{
+    (void)a3; (void)a4; (void)a5; (void)a6;
+    int rc = fd_dup2(&process_current()->fds, (uint32_t)oldfd, (uint32_t)newfd);
+    if (rc == VFS_EINVAL) {
+        return (uint64_t)ZX_ERR(ZX_EBADF);
+    }
+    return (uint64_t)rc;
 }
 
 static uint64_t sys_mkdir(uint64_t path, uint64_t mode, uint64_t a3,
@@ -658,4 +745,6 @@ void syscall_init(void)
     syscall_register(SYS_WAIT,   "wait",   sys_wait);
     syscall_register(SYS_SPAWN,  "spawn",  sys_spawn);
     syscall_register(SYS_PROCLIST, "proclist", sys_proclist);
+    syscall_register(SYS_PIPE,   "pipe",   sys_pipe);
+    syscall_register(SYS_DUP2,   "dup2",   sys_dup2);
 }

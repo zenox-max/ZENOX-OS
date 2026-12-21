@@ -170,6 +170,36 @@ int main(int argc, char **argv, char **envp)
         }
     }
 
+    /* pipes and descriptor duplication (ring 3) */
+    {
+        int fds[2];
+        char pb[8];
+        CHECK(zx_pipe(fds) == 0);
+        CHECK(fds[0] >= 3 && fds[1] >= 3 && fds[0] != fds[1]);
+        CHECK(zx_write(fds[1], "abc", 3) == 3);
+        CHECK(zx_close(fds[1]) == 0);
+        CHECK(zx_read(fds[0], pb, sizeof(pb)) == 3 && memcmp(pb, "abc", 3) == 0);
+        CHECK(zx_read(fds[0], pb, sizeof(pb)) == 0); /* EOF */
+        CHECK(zx_close(fds[0]) == 0);
+
+        int fds2[2];
+        CHECK(zx_pipe(fds2) == 0);
+        CHECK(zx_dup2(fds2[1], 7) == 7);
+        CHECK(zx_close(fds2[1]) == 0);
+        CHECK(zx_write(7, "xy", 2) == 2);
+        CHECK(zx_close(7) == 0);
+        CHECK(zx_read(fds2[0], pb, 2) == 2 && memcmp(pb, "xy", 2) == 0);
+        CHECK(zx_close(fds2[0]) == 0);
+
+        int fds3[2];
+        CHECK(zx_pipe(fds3) == 0);
+        CHECK(zx_close(fds3[0]) == 0);
+        CHECK(zx_write(fds3[1], "z", 1) == -ZX_EPIPE);
+        CHECK(zx_close(fds3[1]) == 0);
+        CHECK(zx_pipe(0) == -ZX_EINVAL);
+        CHECK(zx_dup2(99, 5) == -ZX_EBADF);
+    }
+
     if (g_failures == 0) {
         printf("libtest: all checks passed\n");
     } else {

@@ -133,6 +133,25 @@ char *strrchr(const char *s, int c)
     return (char *)last;
 }
 
+char *strstr(const char *haystack, const char *needle)
+{
+    if (*needle == '\0') {
+        return (char *)haystack;
+    }
+    for (; *haystack; haystack++) {
+        const char *h = haystack;
+        const char *n = needle;
+        while (*h && *n && *h == *n) {
+            h++;
+            n++;
+        }
+        if (*n == '\0') {
+            return (char *)haystack;
+        }
+    }
+    return NULL;
+}
+
 static int lower(int c)
 {
     if (c >= 'A' && c <= 'Z') {

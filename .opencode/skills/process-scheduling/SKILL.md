@@ -38,6 +38,10 @@ execution model without breaking interrupts or memory safety.
   it and falls back to its own shell on exit or failure. External commands are
   spawned with `SYS_SPAWN` and waited for with `SYS_WAIT`; fd 0 is blocking
   console input.
+- IPC (M6.6): anonymous pipes live in the kernel with bounded buffers and
+  endpoint reference counts; descriptors are typed (console/file/pipe) and
+  blocking I/O uses the scheduler wait queues (atomic test-and-block). Shell
+  pipelines connect ring-3 children through spawn-time stdin/stdout.
 - Executables are loaded from the VFS (`process_spawn_path`): open, size
   bound (256 KiB), full read into a bounded kernel buffer, `elf_validate`,
   then the existing loader/process path; every failure path frees its buffer

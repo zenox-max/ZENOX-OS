@@ -7,6 +7,8 @@
  * reported.
  */
 #include "zxlib.h"
+#include <stdbool.h>
+#include <stdint.h>
 
 #define LINE_MAX 200
 #define ARG_MAX  16
@@ -449,6 +451,115 @@ static int run_command(int argc, char **argv)
     return 1;
 }
 
+#define PIPE_STAGES 4
+
+static bool is_builtin_name(const char *name)
+{
+    static const char *const names[] = {
+        "exit", "pwd", "cd", "ls", "cat", "mkdir", "touch", "rm", "rmdir", "mv",
+        "stat", "clear", "echo", "help", "ps", "whoami", "uname"
+    };
+    for (uint32_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+        if (strcmp(name, names[i]) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* Splits on unquoted '|' in place. Returns the stage count or 0 on error. */
+static int split_pipeline(char *line, char *stages[], int max)
+{
+    int n = 0;
+    bool in_quote = false;
+    stages[n++] = line;
+    for (char *p = line; *p; p++) {
+        if (*p == '"') {
+            in_quote = !in_quote;
+        } else if (*p == '|' && !in_quote) {
+            *p = 0;
+            if (n >= max) {
+                return 0;
+            }
+            stages[n++] = p + 1;
+        }
+    }
+    return in_quote ? 0 : n;
+}
+
+/* Runs external commands connected by anonymous pipes. */
+static void run_pipeline(int count, char *stages[])
+{
+    char *args[PIPE_STAGES][ARG_MAX];
+    int argc[PIPE_STAGES];
+    for (int i = 0; i < count; i++) {
+        argc[i] = tokenize(stages[i], args[i], ARG_MAX);
+        if (argc[i] == 0) {
+            printf("syntax error near '|'\n");
+            return; /* syntax is checked for every stage first */
+        }
+    }
+    for (int i = 0; i < count; i++) {
+        if (is_builtin_name(args[i][0])) {
+            printf("%s: built-in commands cannot be used in a pipeline\n", args[i][0]);
+            return;
+        }
+    }
+
+    long pids[PIPE_STAGES];
+    int npids = 0;
+    int prev_read = -1;
+    for (int i = 0; i < count; i++) {
+        int next_read = -1;
+        int next_write = -1;
+        if (i + 1 < count) {
+            int fds[2];
+            if (zx_pipe(fds) < 0) {
+                printf("pipe failed\n");
+                break;
+            }
+            next_read = fds[0];
+            next_write = fds[1];
+        }
+        char path[PATH_MAX];
+        resolve_path(args[i][0], path, sizeof(path));
+        char *child_argv[ARG_MAX + 1];
+        int n = 0;
+        child_argv[n++] = path;
+        for (int k = 1; k < argc[i] && n < ARG_MAX; k++) {
+            child_argv[n++] = args[i][k];
+        }
+        child_argv[n] = 0;
+
+        long pid = zx_spawn_stdio(path, child_argv, g_envp, prev_read, next_write);
+        if (prev_read >= 0) {
+            (void)zx_close(prev_read);
+        }
+        if (next_write >= 0) {
+            (void)zx_close(next_write);
+        }
+        if (pid < 0) {
+            printf("%s: cannot execute\n", args[i][0]);
+            if (next_read >= 0) {
+                (void)zx_close(next_read);
+            }
+            prev_read = -1;
+            break;
+        }
+        pids[npids++] = pid;
+        prev_read = next_read;
+    }
+    if (prev_read >= 0) {
+        (void)zx_close(prev_read);
+    }
+    for (int i = 0; i < npids; i++) {
+        zx_u64 status = 0;
+        if (zx_wait(pids[i], &status) == pids[i] && status != 0) {
+            printf("[pipeline stage %d: status 0x%lx]\n", i + 1, (unsigned long)status);
+        }
+    }
+}
+
 int main(int argc, char **argv, char **envp)
 {
     (void)argc;
@@ -463,8 +574,18 @@ int main(int argc, char **argv, char **envp)
             printf("\ninput error, leaving the user shell\n");
             break;
         }
+        char *stages[PIPE_STAGES];
+        int stage_count = split_pipeline(line, stages, PIPE_STAGES);
+        if (stage_count == 0) {
+            printf("syntax error: unbalanced quote or too many stages\n");
+            continue;
+        }
+        if (stage_count > 1) {
+            run_pipeline(stage_count, stages);
+            continue;
+        }
         char *args[ARG_MAX];
-        int c = tokenize(line, args, ARG_MAX);
+        int c = tokenize(stages[0], args, ARG_MAX);
         if (c == 0) {
             continue;
         }

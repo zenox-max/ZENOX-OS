@@ -33,6 +33,7 @@ extern void enter_user_mode(uint64_t rip, uint64_t rsp, uint64_t arg1, uint64_t 
 static bool process_spawn_image(const char *name, const void *elf, size_t size,
                                 uint32_t argc, const char *const *argv,
                                 uint32_t envc, const char *const *envp,
+                                int stdin_fd, int stdout_fd,
                                 uint64_t mode, uint64_t probe, uint64_t *canary_out);
 
 #define PROCESS_EXEC_MAX_BYTES (256u * 1024u)
@@ -40,6 +41,7 @@ static bool process_spawn_image(const char *name, const void *elf, size_t size,
 static int process_spawn_path_full(const char *path, const char *name,
                                    uint32_t argc, const char *const *argv,
                                    uint32_t envc, const char *const *envp,
+                                   int stdin_fd, int stdout_fd,
                                    uint64_t mode, uint64_t probe, uint64_t *canary_out)
 {
     int vrc = process_validate_args(argc, argv, envc, envp);
@@ -98,7 +100,7 @@ static int process_spawn_path_full(const char *path, const char *name,
         return VFS_ENOEXEC;
     }
     const bool ok = process_spawn_image(name, image, (size_t)size, argc, argv, envc, envp,
-                                       mode, probe, canary_out);
+                                       stdin_fd, stdout_fd, mode, probe, canary_out);
     kfree(image);
     return ok ? VFS_OK : VFS_ENOMEM;
 }
@@ -106,7 +108,7 @@ static int process_spawn_path_full(const char *path, const char *name,
 int process_spawn_path(const char *path, const char *name, uint64_t mode,
                        uint64_t probe, uint64_t *canary_out)
 {
-    return process_spawn_path_full(path, name, 0, NULL, 0, NULL, mode, probe, canary_out);
+    return process_spawn_path_full(path, name, 0, NULL, 0, NULL, -1, -1, mode, probe, canary_out);
 }
 
 int process_spawn_path_args(const char *path, const char *name,
@@ -114,17 +116,31 @@ int process_spawn_path_args(const char *path, const char *name,
                             uint32_t envc, const char *const *envp,
                             uint64_t *canary_out)
 {
-    return process_spawn_path_full(path, name, argc, argv, envc, envp, 0, 0, canary_out);
+    return process_spawn_path_full(path, name, argc, argv, envc, envp, -1, -1, 0, 0, canary_out);
 }
 
 bool process_spawn_user(const char *name, const void *elf, size_t size,
                         uint64_t mode, uint64_t probe, uint64_t *canary_out)
 {
-    return process_spawn_image(name, elf, size, 0, NULL, 0, NULL, mode, probe, canary_out);
+    return process_spawn_image(name, elf, size, 0, NULL, 0, NULL, -1, -1, mode, probe, canary_out);
+}
+
+int process_spawn_path_opts(const char *path, const char *name,
+                            const process_spawn_opts_t *opts, uint64_t *canary_out)
+{
+    if (opts == NULL) {
+        return VFS_EINVAL;
+    }
+    if (opts->stdin_fd >= FD_MAX || opts->stdout_fd >= FD_MAX) {
+        return VFS_EINVAL;
+    }
+    return process_spawn_path_full(path, name, opts->argc, opts->argv, opts->envc, opts->envp,
+                                   opts->stdin_fd, opts->stdout_fd, 0, 0, canary_out);
 }
 static bool process_spawn_image(const char *name, const void *elf, size_t size,
                                 uint32_t argc, const char *const *argv,
                                 uint32_t envc, const char *const *envp,
+                                int stdin_fd, int stdout_fd,
                                 uint64_t mode, uint64_t probe, uint64_t *canary_out);
 
 void process_init(void)
@@ -630,6 +646,7 @@ int process_setup_args(process_t *p, uint32_t argc, const char *const *argv,
 static bool process_spawn_image(const char *name, const void *elf, size_t size,
                                 uint32_t argc, const char *const *argv,
                                 uint32_t envc, const char *const *envp,
+                                int stdin_fd, int stdout_fd,
                                 uint64_t mode, uint64_t probe, uint64_t *canary_out)
 {
     const uint64_t flags = irq_save();
@@ -681,6 +698,18 @@ static bool process_spawn_image(const char *name, const void *elf, size_t size,
         process_destroy(p);
         irq_restore(flags);
         return false;
+    }
+
+    /* Optional stdio redirection: the child gets its own references to the
+     * parent's descriptors (pipes included). */
+    process_t *parent = process_current();
+    if (parent != NULL && parent != p) {
+        if ((stdin_fd >= 0 && fd_copy_from(&p->fds, 0, &parent->fds, (uint32_t)stdin_fd) != 0) ||
+            (stdout_fd >= 0 && fd_copy_from(&p->fds, 1, &parent->fds, (uint32_t)stdout_fd) != 0)) {
+            process_destroy(p);
+            irq_restore(flags);
+            return false;
+        }
     }
 
     if (!thread_create(name, user_trampoline, p)) {

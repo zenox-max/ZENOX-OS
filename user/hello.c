@@ -116,7 +116,7 @@ __attribute__((noreturn)) void _start(i64 mode, u64 probe, u64 aux)
         if (zx_syscall3(2, 1, (i64)0x400000000000ull, 8) != -14) { /* -EFAULT */
             zx_exit(2);
         }
-        if (zx_syscall3(2, 2, (i64)(u64)"x", 1) != -9) { /* -EBADF */
+        if (zx_syscall3(2, 9, (i64)(u64)"x", 1) != -9) { /* -EBADF: closed descriptor */
             zx_exit(3);
         }
         if (zx_syscall3(5, 0, 0, 0) != -22) { /* -EINVAL */

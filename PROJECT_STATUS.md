@@ -293,6 +293,23 @@ Last updated: 2026-12-20
 - Verified interactively over the console in all six configurations plus the
   same-image persistence test.
 
+## M6.6 summary
+
+- **IPC core** (`src/pipe.c`): anonymous pipes with a 4096-byte bounded buffer,
+  independent read/write endpoint reference counts, scheduler wait queues for
+  blocking readers/writers, EOF on last writer close, `EPIPE` on last reader
+  close, and pool reclamation when both counts reach zero.
+- **Descriptor kinds** (`src/fd.c`): console/file/pipe-read/pipe-write entries
+  with per-entry ownership, `dup2`, cross-process copies for spawn stdio, and
+  full release on process teardown.
+- **Syscalls**: `pipe = 20`, `dup2 = 21`; `spawn` gained optional stdin/stdout
+  descriptors. Existing numbers unchanged.
+- **Ring-3 shell pipelines** (`user/shell.c`): `cmd1 | cmd2 | ...` (4 stages),
+  quote-aware splitting, syntax checked before dispatch, parent closes its
+  ends, waits for all stages, reports statuses.
+- **/CAT.ELF** filter utility added for pipeline tests.
+- Documented in `docs/ipc-pipes.md`.
+
 ## Build status
 
 - `.\build.ps1` - **passing**. Produces
@@ -305,14 +322,14 @@ Last updated: 2026-12-20
 
 | Configuration | Result |
 |---|---|
-| ESP, 256 MiB | **39/39 boot checks**, 48/48 self-tests |
-| ISO, 256 MiB | **39/39 boot checks**, 48/48 self-tests |
-| ESP, 2048 MiB | **39/39 boot checks**, 48/48 self-tests |
-| ESP, 5120 MiB (RAM above 4 GiB) | **39/39 boot checks**, 48/48 self-tests |
-| ESP, `-smp 2` | **39/39 boot checks**, 48/48 self-tests |
-| ESP, `-cpu max` | **39/39 boot checks**, 48/48 self-tests |
+| ESP, 256 MiB | **46/46 boot checks**, 49/49 self-tests |
+| ISO, 256 MiB | **46/46 boot checks**, 49/49 self-tests |
+| ESP, 2048 MiB | **46/46 boot checks**, 49/49 self-tests |
+| ESP, 5120 MiB (RAM above 4 GiB) | **46/46 boot checks**, 49/49 self-tests |
+| ESP, `-smp 2` | **46/46 boot checks**, 49/49 self-tests |
+| ESP, `-cpu max` | **46/46 boot checks**, 49/49 self-tests |
 
-The 48 kernel self-test suites include strings, framebuffer, PMM, heap
+The 49 kernel self-test suites include strings, framebuffer, PMM, heap
 (slab/large/aligned/free/reuse/double-free), IDT (256 gates), timer rate
 accuracy (APIC vs PIT), RTC, CPUID/TSC, COM1/i8042, paging, protection and
 fault recovery, ACPI, APIC + vector registry, SMP topology, kernel threads,
@@ -324,7 +341,7 @@ lifecycle stress, concurrency soak, block storage + virtio-blk, partition tables
 file descriptors + file syscalls, file lifecycle + ENOSPC + fd limits, block flush +
 write ordering, directories (mkdir + extension), unlink + rmdir, rename (file + directory), arbitrary truncation, long file names (write path),
 filesystem integrity checker, VFS hardening, filesystem stress + integrity,
-ELF execution from VFS, process lifecycle + wait, arguments + environment, user-space runtime, and the C++ runtime.
+ELF execution from VFS, process lifecycle + wait, arguments + environment, user-space runtime, pipes + IPC, and the C++ runtime.
 
 ## Verified limitations
 
@@ -445,6 +462,17 @@ panic path de-duplicated on serial.
   printed them literally.
 - The VFS test tried to mount `/` again after the boot launcher had already
   mounted it (expected ENOSYS, got EBUSY); it now uses a free path.
+
+**M6.6**:
+
+- The fd model change (0-2 are typed console entries) invalidated two fuzz
+  expectations that assumed fd 0/2 were closed; the tests now use a closed fd
+  for EBADF and expect EFAULT for a bad pointer on a console fd.
+- The pipeline interpreter checked "built-in in pipeline" before validating
+  every stage, so `echo hi |` reported the built-in error instead of the
+  trailing-pipe syntax error. Syntax is now validated first.
+- `strstr` was missing from the kernel string library and `ZX_EPIPE` from the
+  user ABI header.
 
 **M5 stage 4.2**:
 

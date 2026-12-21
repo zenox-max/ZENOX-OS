@@ -40,6 +40,7 @@ extern "C" {
 #define ZX_EMFILE   24
 #define ZX_ENOSPC   28
 #define ZX_ENOTEMPTY 39
+#define ZX_EPIPE    32
 #define ZX_EBADF     9
 #define ZX_ECHILD   10
 #define ZX_EFAULT   14
@@ -73,6 +74,8 @@ enum {
     SYS_WAIT   = 17,
     SYS_SPAWN  = 18,
     SYS_PROCLIST = 19,
+    SYS_PIPE   = 20,
+    SYS_DUP2   = 21,
     SYS_COUNT
 };
 

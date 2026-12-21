@@ -19,6 +19,7 @@
 #include "vfs.h"
 #include "rootfs.h"
 #include "console_input.h"
+#include "pipe.h"
 #include "fd.h"
 #include "syscall.h"
 #include "timer.h"
@@ -1708,7 +1709,7 @@ static void test_syscall(void)
         /* crosses the end of the window */
         if ((int64_t)syscall_dispatch(SYS_WRITE, 1, PAGING_USER_BASE + PAGING_USER_WINDOW - 2, 4, 0, 0, 0) != ZX_ERR(ZX_EFAULT)) fails |= 1u << 11;
         /* wrong descriptor */
-        if ((int64_t)syscall_dispatch(SYS_WRITE, 2, PAGING_USER_BASE, 5, 0, 0, 0) != ZX_ERR(ZX_EBADF)) fails |= 1u << 12;
+        if ((int64_t)syscall_dispatch(SYS_WRITE, 9, PAGING_USER_BASE, 5, 0, 0, 0) != ZX_ERR(ZX_EBADF)) fails |= 1u << 12;
 
         mask = ~0ull;
         wr = syscall_invoke(SYS_WRITE, 1, PAGING_USER_BASE, 5, &mask);
@@ -2162,8 +2163,8 @@ static void test_syscall_fuzz(void)
         { 1, kptr, 8, ZX_ERR(ZX_EFAULT) },                                    /* kernel ptr */
         { 1, PAGING_USER_BASE + PAGING_USER_WINDOW - 4, 8, ZX_ERR(ZX_EFAULT) }, /* crosses end */
         { 1, ~0ull, 2, ZX_ERR(ZX_EFAULT) },                                   /* overflow */
-        { 0, PAGING_USER_BASE, 8, ZX_ERR(ZX_EBADF) },
-        { 2, PAGING_USER_BASE, 8, ZX_ERR(ZX_EBADF) },
+        { 9, PAGING_USER_BASE, 8, ZX_ERR(ZX_EBADF) },      /* closed descriptor */
+        { 2, PAGING_USER_BASE, 8, ZX_ERR(ZX_EFAULT) },     /* console fd, bad pointer */
         { 1, PAGING_USER_BASE, 0, 0 },                                        /* zero length */
         { 1, PAGING_USER_BASE, 4097, ZX_ERR(ZX_EINVAL) },                     /* oversized */
         { 1, PAGING_USER_BASE, ~0ull, ZX_ERR(ZX_EINVAL) },
@@ -4784,6 +4785,190 @@ static void test_user_runtime(void)
     }
     test_report(fails == 0, "user-space runtime", detail);
 }
+static volatile uint32_t g_pipe_reader_done;
+static volatile uint32_t g_pipe_writer_done;
+static volatile uint64_t g_pipe_read_value;
+
+static void pipe_reader_worker(void *arg)
+{
+    char buf[8];
+    uint64_t done = 0;
+    if (pipe_read((pipe_t *)arg, buf, 4, &done) == PIPE_OK && done == 4) {
+        uint32_t v;
+        memcpy(&v, buf, 4);
+        g_pipe_read_value = v;
+    }
+    g_pipe_reader_done = 1;
+}
+
+static void pipe_writer_worker(void *arg)
+{
+    char data[512];
+    memset(data, 0x3C, sizeof(data));
+    uint64_t done = 0;
+    if (pipe_write((pipe_t *)arg, data, sizeof(data), &done) == PIPE_OK &&
+        done == sizeof(data)) {
+        g_pipe_writer_done = 1;
+    }
+}
+
+static void test_pipe(void)
+{
+    static uint8_t buf[PIPE_BUFFER_SIZE + 512];
+    uint64_t done = 0;
+    unsigned fails = 0;
+
+    /* Basic write/read and EOF. */
+    pipe_t *p = pipe_create();
+    if (p == NULL) {
+        test_report(false, "pipes + IPC", "pipe pool exhausted");
+        return;
+    }
+    pipe_ref_read(p);
+    pipe_ref_write(p);
+    if (pipe_write(p, "hello", 5, &done) != PIPE_OK || done != 5) fails |= 1u << 0;
+    memset(buf, 0, 8);
+    if (pipe_read(p, buf, 8, &done) != PIPE_OK || done != 5 || memcmp(buf, "hello", 5) != 0) {
+        fails |= 1u << 0;
+    }
+    pipe_close_write(p);
+    if (pipe_read(p, buf, 8, &done) != PIPE_OK || done != 0) fails |= 1u << 1; /* EOF */
+    pipe_close_read(p);
+
+    /* Broken pipe: the read end is gone. */
+    pipe_t *q = pipe_create();
+    if (q == NULL) {
+        fails |= 1u << 2;
+    } else {
+        pipe_ref_read(q);
+        pipe_ref_write(q);
+        pipe_close_read(q);
+        if (pipe_write(q, "x", 1, &done) != PIPE_EPIPE) fails |= 1u << 2;
+        pipe_close_write(q);
+    }
+
+    /* Blocking read: the reader sleeps until data arrives. */
+    pipe_t *b = pipe_create();
+    if (b == NULL) {
+        fails |= 1u << 3;
+    } else {
+        pipe_ref_read(b);
+        pipe_ref_write(b);
+        g_pipe_reader_done = 0;
+        g_pipe_read_value = 0;
+        if (thread_create("pipe-reader", pipe_reader_worker, b) == NULL) fails |= 1u << 3;
+        thread_sleep(2);
+        if (g_pipe_reader_done) fails |= 1u << 3; /* still blocked: correct */
+        if (pipe_write(b, "wxyz", 4, &done) != PIPE_OK) fails |= 1u << 3;
+        for (int i = 0; i < 50 && !g_pipe_reader_done; i++) {
+            thread_sleep(1);
+        }
+        if (!g_pipe_reader_done || g_pipe_read_value != 0x7A797877u) fails |= 1u << 3;
+        pipe_close_read(b);
+        pipe_close_write(b);
+    }
+
+    /* Full-buffer blocking: the writer sleeps until space is freed. */
+    pipe_t *c = pipe_create();
+    if (c == NULL) {
+        fails |= 1u << 4;
+    } else {
+        pipe_ref_read(c);
+        pipe_ref_write(c);
+        memset(buf, 0x11, PIPE_BUFFER_SIZE);
+        if (pipe_write(c, buf, PIPE_BUFFER_SIZE, &done) != PIPE_OK ||
+            done != PIPE_BUFFER_SIZE) fails |= 1u << 4;
+        g_pipe_writer_done = 0;
+        if (thread_create("pipe-writer", pipe_writer_worker, c) == NULL) fails |= 1u << 4;
+        thread_sleep(2);
+        if (g_pipe_writer_done) fails |= 1u << 4; /* blocked on a full pipe */
+        if (pipe_read(c, buf, 512, &done) != PIPE_OK || done != 512) fails |= 1u << 4;
+        for (int i = 0; i < 50 && !g_pipe_writer_done; i++) {
+            thread_sleep(1);
+        }
+        if (!g_pipe_writer_done) fails |= 1u << 4;
+        pipe_close_read(c);
+        pipe_close_write(c);
+    }
+
+    /* dup2 owns an independent reference. */
+    {
+        fd_table_t table;
+        fd_table_init(&table);
+        pipe_t *d = pipe_create();
+        if (d == NULL) {
+            fails |= 1u << 5;
+        } else {
+            int rfd = fd_alloc_kind(&table, FD_KIND_PIPE_R, d);
+            int wfd = fd_alloc_kind(&table, FD_KIND_PIPE_W, d);
+            pipe_ref_read(d);
+            pipe_ref_write(d);
+            if (rfd < 0 || wfd < 0) fails |= 1u << 5;
+            if (fd_dup2(&table, (uint32_t)wfd, 9) != 9) fails |= 1u << 5;
+            (void)fd_close(&table, (uint32_t)wfd);
+            if (pipe_write_refs(d) != 1) fails |= 1u << 5; /* only fd 9 */
+            if (fd_entry(&table, 9)->kind != FD_KIND_PIPE_W) fails |= 1u << 5;
+            (void)fd_close(&table, 9);
+            (void)fd_close(&table, (uint32_t)rfd);
+            if (pipe_write_refs(d) != 0 || pipe_read_refs(d) != 0) fails |= 1u << 5;
+            fd_close_all(&table);
+        }
+    }
+
+    /* A ring-3 child writing to a pipe; its exit closes the write end. */
+    if (ensure_test_root() != VFS_OK) {
+        fails |= 1u << 6;
+    } else {
+        pipe_t *e = pipe_create();
+        if (e == NULL) {
+            fails |= 1u << 6;
+        } else {
+            pipe_ref_read(e);
+            pipe_ref_write(e);
+            int pfd = fd_alloc_kind(&process_kernel()->fds, FD_KIND_PIPE_W, e);
+            if (pfd < 0) {
+                fails |= 1u << 6;
+            } else {
+                pipe_ref_write(e);
+                process_spawn_opts_t opts;
+                const char *av[2] = { "/HELLO.ELF", NULL };
+                memset(&opts, 0, sizeof(opts));
+                opts.argc = 1;
+                opts.argv = av;
+                opts.stdin_fd = -1;
+                opts.stdout_fd = pfd;
+                if (process_spawn_path_opts("/HELLO.ELF", "pipe-child", &opts, NULL) != VFS_OK) {
+                    fails |= 1u << 6;
+                }
+                (void)fd_close(&process_kernel()->fds, (uint32_t)pfd);
+                pipe_close_write(e); /* the parent keeps only the read end */
+                uint64_t status = 0;
+                uint32_t child = 0;
+                (void)process_wait((int64_t)~0ull, &status, &child);
+                uint64_t total = 0;
+                while (total < sizeof(buf)) {
+                    if (pipe_read(e, buf + total, sizeof(buf) - total, &done) != PIPE_OK || done == 0) {
+                        break;
+                    }
+                    total += done;
+                }
+                if (total == 0) fails |= 1u << 6;
+                buf[total < sizeof(buf) ? total : sizeof(buf) - 1] = 0;
+                if (strstr((const char *)buf, "ZENOX user") == NULL) fails |= 1u << 6;
+                pipe_close_read(e);
+            }
+        }
+    }
+
+    char detail[170];
+    if (fails == 0) {
+        ksnprintf(detail, sizeof(detail),
+                  "write/read, EOF, broken pipe, blocking reader/writer, dup2 references, ring-3 child output + exit cleanup all verified");
+    } else {
+        ksnprintf(detail, sizeof(detail), "failure bitmask 0x%x", fails);
+    }
+    test_report(fails == 0, "pipes + IPC", detail);
+}
 static int cmd_selftest(int argc, char **argv)
 {
     (void)argc;
@@ -4834,6 +5019,7 @@ static int cmd_selftest(int argc, char **argv)
     test_mkdir();
     test_unlink();
     test_rename();
+    test_pipe();
     test_truncate();
     test_lfn();
     test_fsck();

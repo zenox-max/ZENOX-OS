@@ -138,13 +138,35 @@ long zx_rename(const char *old_path, const char *new_path)
     return zx_syscall(ZX_SYS_RENAME, (long)(zx_u64)old_path, (long)(zx_u64)new_path, 0, 0, 0, 0);
 }
 
-long zx_spawn(const char *path, char *const argv[], char *const envp[])
+long zx_spawn_stdio(const char *path, char *const argv[], char *const envp[],
+                    int in_fd, int out_fd)
 {
     if (path == 0) {
         return -ZX_EINVAL;
     }
     return zx_syscall(ZX_SYS_SPAWN, (long)(zx_u64)path, (long)(zx_u64)argv,
-                      (long)(zx_u64)envp, 0, 0, 0);
+                      (long)(zx_u64)envp, (long)(zx_i64)in_fd, (long)(zx_i64)out_fd, 0);
+}
+
+long zx_spawn(const char *path, char *const argv[], char *const envp[])
+{
+    return zx_spawn_stdio(path, argv, envp, -1, -1);
+}
+
+long zx_pipe(int fds[2])
+{
+    if (fds == 0) {
+        return -ZX_EINVAL;
+    }
+    return zx_syscall(ZX_SYS_PIPE, (long)(zx_u64)fds, 0, 0, 0, 0, 0);
+}
+
+long zx_dup2(int oldfd, int newfd)
+{
+    if (oldfd < 0 || newfd < 0) {
+        return -ZX_EBADF;
+    }
+    return zx_syscall(ZX_SYS_DUP2, oldfd, newfd, 0, 0, 0, 0);
 }
 
 long zx_proclist(zx_procinfo_t *buf, zx_u64 max)

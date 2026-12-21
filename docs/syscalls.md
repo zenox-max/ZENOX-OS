@@ -30,7 +30,7 @@ New calls get new numbers. Registered names are available through
 | 4 | `yield` | - | 0 |
 | 5 | `sleep` | ticks | 0, or `-EINVAL` for 0 or more than 360000 |
 
-`write` supports fd 1 (console), len <= 4096. `read` supports fd 0 (blocking
+`write` supports console descriptors and file/pipe descriptors, len <= 4096. `read` supports fd 0 (blocking
 console input) and open files. `spawn` reads a NULL-terminated argv/envp array
 of user pointers (8 args, 8 env entries, 128 bytes per string, 1024 combined)
 and returns the child pid; `proclist` copies up to `max` entries of
@@ -120,6 +120,8 @@ prints a diagnostic and kills the process instead of panicking.
 | 17 | `wait` | pid, status_ptr | child pid |
 | 18 | `spawn` | path, argv, envp | child pid |
 | 19 | `proclist` | zx_procinfo_t *, max | entry count |
+| 20 | `pipe` | int fds[2] | 0 |
+| 21 | `dup2` | oldfd, newfd | newfd |
 
 `SYS_WRITE` (2) serves fd 1 (console) and open file descriptors.
 

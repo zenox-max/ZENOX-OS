@@ -83,6 +83,19 @@ bool process_spawn_user(const char *name, const void *elf, size_t size,
 int  process_spawn_path(const char *path, const char *name, uint64_t mode,
                         uint64_t probe, uint64_t *canary_out);
 /* Full VFS spawn interface: argv[0] is conventionally the executable path. */
+/* Spawn options: arguments/environment plus optional parent descriptors to
+ * install as the child's stdin/stdout (-1 keeps the console). */
+typedef struct {
+    uint32_t argc;
+    const char *const *argv;
+    uint32_t envc;
+    const char *const *envp;
+    int stdin_fd;
+    int stdout_fd;
+} process_spawn_opts_t;
+
+int  process_spawn_path_opts(const char *path, const char *name,
+                             const process_spawn_opts_t *opts, uint64_t *canary_out);
 int  process_spawn_path_args(const char *path, const char *name,
                              uint32_t argc, const char *const *argv,
                              uint32_t envc, const char *const *envp,

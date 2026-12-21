@@ -18,6 +18,7 @@ Last updated: 2026-12-20
 - **M2 - paging and memory protection**: complete.
 - **M3 - platform and interrupt-controller modernization**: complete.
 - **M4 - execution model**: **complete** (kernel threads, preemptive scheduler, processes and address spaces, syscalls and privilege infrastructure, ELF loading and ring-3 user mode, Stage 6 verification).
+- **M6.7 - release validation**: **complete** (see `docs/release-readiness.md`)
 - **M5 - storage**: **Stage 5 complete** (truncation, LFN writes, integrity checker, VFS hardening, stress/persistence); **Stage 4.4 complete** (rename); **Stage 4.3 complete** (unlink/rmdir); **Stage 4.2 complete** (mkdir + directory extension); **Stage 4.1 complete** (flush durability and FAT write ordering); **Stage 3 complete** (block layer + virtio-blk, partitions, VFS, FAT12/16/32 read/write, file descriptors, file syscalls, init process and same-image reboot persistence); later stages awaiting authorization.
 
 ## M3 summary
@@ -309,6 +310,19 @@ Last updated: 2026-12-20
   ends, waits for all stages, reports statuses.
 - **/CAT.ELF** filter utility added for pipeline tests.
 - Documented in `docs/ipc-pipes.md`.
+
+## M6.7 summary
+
+- Stabilization only: full integration audit of M0-M6.6.1.
+- **Defect fixed**: duplicate root-filesystem mount owners (`rootfs_mount`
+  vs the shell's `ensure_root_mounted`, which also mounted a different
+  partition) and a duplicated partition-table declaration.
+- Clean rebuild without warnings; complete suite green in all six
+  configurations; same-image persistence green.
+- Measurements (boot time, memory, heap, process, storage, pipe throughput)
+  and the security review are recorded in `docs/release-readiness.md`.
+- Assessment: ready for the next development milestone in QEMU/OVMF, not
+  production or hardware-ready.
 
 ## Build status
 

@@ -607,32 +607,13 @@ static int cmd_rename(int argc, char **argv)
     return 0;
 }
 
-static partition_table_t g_init_table;
-
-static partition_table_t g_init_table;
 
 /* Mounts the first mountable FAT partition of the first usable disk at "/".
  * Shared by `init` and `run`. */
+/* Commands share the single root filesystem owner with the boot launcher. */
 static int ensure_root_mounted(void)
 {
-    if (vfs_mount_count() != 0) {
-        return 0;
-    }
-    for (uint32_t d = 0; d < block_count(); d++) {
-        block_device_t *disk = block_get(d);
-        if (disk == NULL || disk->sector_count < 2) {
-            continue;
-        }
-        if (partition_scan(disk, &g_init_table) != PART_OK) {
-            continue;
-        }
-        for (uint32_t i = 0; i < g_init_table.count; i++) {
-            if (vfs_mount(&g_init_table.parts[i].dev, "/", "fat") == VFS_OK) {
-                return 0;
-            }
-        }
-    }
-    return -1;
+    return rootfs_mount() == VFS_OK ? 0 : -1;
 }
 
 static int cmd_init(int argc, char **argv)
@@ -5002,6 +4983,37 @@ static void test_pipe(void)
         pipe_t *again = pipe_create();
         if (again == NULL) fails |= 1u << 8;
         pipe_abandon(again);
+    }
+
+    /* Throughput measurement: 64 KiB through one pipe, written and read in
+     * 512-byte synchronous pairs. */
+    {
+        pipe_t *tp = pipe_create();
+        if (tp == NULL) {
+            fails |= 1u << 9;
+        } else {
+            pipe_ref_read(tp);
+            pipe_ref_write(tp);
+            uint8_t chunk[512];
+            memset(chunk, 0x5A, sizeof(chunk));
+            const uint64_t khz = timer_tsc_khz();
+            const uint64_t t0 = rdtsc();
+            uint64_t moved = 0;
+            for (int i = 0; i < 128; i++) {
+                if (pipe_write(tp, chunk, sizeof(chunk), &done) != PIPE_OK || done != sizeof(chunk)) break;
+                if (pipe_read(tp, buf, sizeof(chunk), &done) != PIPE_OK || done != sizeof(chunk)) break;
+                moved += sizeof(chunk);
+            }
+            const uint64_t t1 = rdtsc();
+            if (moved != 128u * 512u) fails |= 1u << 9;
+            if (khz != 0) {
+                const uint64_t us = (t1 - t0) * 1000u / khz;
+                kprintf("[pipe] %llu KiB round trip in %llu us\n",
+                        (unsigned long long)(moved / 1024u), (unsigned long long)us);
+            }
+            pipe_close_read(tp);
+            pipe_close_write(tp);
+        }
     }
 
     char detail[170];

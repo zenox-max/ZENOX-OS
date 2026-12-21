@@ -297,6 +297,7 @@ def main():
                 "-device", "virtio-blk-pci,drive=disk%d" % i]
     cmd += ["-no-reboot"]
     print("QEMU:", qemu)
+    t_launch = time.time()
     proc = subprocess.Popen(
         cmd,
         cwd=ROOT,
@@ -335,6 +336,7 @@ def main():
         except TimeoutError:
             pass
         check("user shell starts at boot", ushell_seen)
+        print("  boot to ring-3 shell: %.1f s" % (time.time() - t_launch))
         if ushell_seen:
             shell_cases = [
                 ("echo hello world", "hello world"),
@@ -384,12 +386,14 @@ def main():
             check("user shell exits back to the kernel shell", exited)
 
         print("Waiting for the ZENOX shell prompt (OVMF + kernel boot) ...")
+        t_prompt = time.time()
         try:
             first = ser.wait_for(PROMPT, mark=0, timeout=args.boot_timeout, what="first prompt")
         except TimeoutError as e:
             raise SystemExit("Boot failed: %s" % e)
 
         check("boots to shell prompt", PROMPT in first)
+        print("  boot to kernel shell: %.1f s" % (time.time() - t_launch))
         check("serial boot log shows framebuffer init", "framebuffer" in first and "[  ok  ]" in first)
         check("serial boot log shows GDT/IDT/PIC", "8259 PIC remapped" in first)
         check("serial boot log shows timer/keyboard/serial", "COM1 (IRQ4)" in first)

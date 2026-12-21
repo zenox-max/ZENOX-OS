@@ -36,6 +36,9 @@ void    pipe_close_write(pipe_t *p);
 int     pipe_read(pipe_t *p, void *buf, size_t len, uint64_t *done);
 int     pipe_write(pipe_t *p, const void *buf, size_t len, uint64_t *done);
 
+/* Releases a pipe that has no descriptor references (failure paths). */
+void     pipe_abandon(pipe_t *p);
+
 uint32_t pipe_read_refs(pipe_t *p);
 uint32_t pipe_write_refs(pipe_t *p);
 

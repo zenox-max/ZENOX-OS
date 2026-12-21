@@ -222,6 +222,9 @@ static uint64_t sys_read(uint64_t fd, uint64_t buf, uint64_t len,
                          uint64_t a4, uint64_t a5, uint64_t a6)
 {
     (void)a4; (void)a5; (void)a6;
+    if (fd >= FD_MAX) {
+        return (uint64_t)ZX_ERR(ZX_EBADF);
+    }
     process_t *p = process_current();
     fd_entry_t *e = fd_entry(&p->fds, (uint32_t)fd);
     if (e == NULL || e->kind == FD_KIND_FREE) {
@@ -302,6 +305,9 @@ static uint64_t sys_close(uint64_t fd, uint64_t a2, uint64_t a3,
                           uint64_t a4, uint64_t a5, uint64_t a6)
 {
     (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
+    if (fd >= FD_MAX) {
+        return (uint64_t)ZX_ERR(ZX_EBADF); /* never truncate a wide fd */
+    }
     int rc = fd_close(&process_current()->fds, (uint32_t)fd);
     if (rc == VFS_EINVAL) {
         return (uint64_t)ZX_ERR(ZX_EBADF); /* invalid or already closed */
@@ -338,6 +344,9 @@ static uint64_t sys_seek(uint64_t fd, uint64_t offset, uint64_t whence,
                          uint64_t a4, uint64_t a5, uint64_t a6)
 {
     (void)a4; (void)a5; (void)a6;
+    if (fd >= FD_MAX) {
+        return (uint64_t)ZX_ERR(ZX_EBADF);
+    }
     vfs_file_t *f = fd_get(&process_current()->fds, (uint32_t)fd);
     if (f == NULL) {
         return (uint64_t)ZX_ERR(ZX_EBADF);
@@ -562,6 +571,7 @@ static uint64_t sys_pipe(uint64_t ufds, uint64_t a2, uint64_t a3,
     }
     int rfd = fd_alloc_kind(&p->fds, FD_KIND_PIPE_R, pp);
     if (rfd < 0) {
+        pipe_abandon(pp); /* no descriptor references the pipe yet */
         return (uint64_t)ZX_ERR(ZX_EMFILE);
     }
     pipe_ref_read(pp);
@@ -584,6 +594,9 @@ static uint64_t sys_dup2(uint64_t oldfd, uint64_t newfd, uint64_t a3,
                          uint64_t a4, uint64_t a5, uint64_t a6)
 {
     (void)a3; (void)a4; (void)a5; (void)a6;
+    if (oldfd >= FD_MAX || newfd >= FD_MAX) {
+        return (uint64_t)ZX_ERR(ZX_EBADF);
+    }
     int rc = fd_dup2(&process_current()->fds, (uint32_t)oldfd, (uint32_t)newfd);
     if (rc == VFS_EINVAL) {
         return (uint64_t)ZX_ERR(ZX_EBADF);
@@ -607,6 +620,9 @@ static uint64_t sys_getdents(uint64_t fd, uint64_t buf, uint64_t len,
                              uint64_t a4, uint64_t a5, uint64_t a6)
 {
     (void)a4; (void)a5; (void)a6;
+    if (fd >= FD_MAX) {
+        return (uint64_t)ZX_ERR(ZX_EBADF);
+    }
     vfs_file_t *f = fd_get(&process_current()->fds, (uint32_t)fd);
     if (f == NULL) {
         return (uint64_t)ZX_ERR(ZX_EBADF);

@@ -200,6 +200,54 @@ int main(int argc, char **argv, char **envp)
         CHECK(zx_dup2(99, 5) == -ZX_EBADF);
     }
 
+    /* dup2(fd, fd) keeps the descriptor and its references */
+    {
+        int f2[2];
+        CHECK(zx_pipe(f2) == 0);
+        CHECK(zx_dup2(f2[1], f2[1]) == f2[1]);
+        CHECK(zx_write(f2[1], "q", 1) == 1);
+        CHECK(zx_close(f2[0]) == 0);
+        CHECK(zx_write(f2[1], "q", 1) == -ZX_EPIPE); /* only one write reference existed */
+        CHECK(zx_close(f2[1]) == 0);
+    }
+
+    /* wide descriptor values must not alias a real descriptor */
+    {
+        int fd0 = zx_open("/HELLO.TXT", ZX_O_RDONLY);
+        CHECK(fd0 >= 3);
+        if (fd0 >= 3) {
+            CHECK(zx_syscall(ZX_SYS_CLOSE, (long)(0x100000000ul + (zx_u64)fd0), 0, 0, 0, 0, 0) == -ZX_EBADF);
+            CHECK(zx_syscall(ZX_SYS_DUP2, (long)(0x100000000ul + (zx_u64)fd0), 5, 0, 0, 0, 0) == -ZX_EBADF);
+            char cx = 0;
+            CHECK(zx_read(fd0, &cx, 1) == 1); /* still open */
+            CHECK(zx_close(fd0) == 0);
+        }
+    }
+
+    /* pipe failure cleanup: a full descriptor table must not leak pipe objects */
+    {
+        int held[16];
+        int nheld = 0;
+        int f2[2];
+        while (nheld + 2 <= 16 && zx_pipe(f2) == 0) {
+            held[nheld++] = f2[0];
+            held[nheld++] = f2[1];
+        }
+        for (int i = 0; i < 24; i++) {
+            int tmp[2];
+            CHECK(zx_pipe(tmp) < 0); /* table full: must fail cleanly */
+        }
+        for (int i = 0; i < nheld; i++) {
+            CHECK(zx_close(held[i]) == 0);
+        }
+        for (int round = 0; round < 8; round++) {
+            int t2[2];
+            CHECK(zx_pipe(t2) == 0); /* the pool was not consumed by the failures */
+            CHECK(zx_close(t2[0]) == 0);
+            CHECK(zx_close(t2[1]) == 0);
+        }
+    }
+
     if (g_failures == 0) {
         printf("libtest: all checks passed\n");
     } else {

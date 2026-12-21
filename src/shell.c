@@ -4960,10 +4960,54 @@ static void test_pipe(void)
         }
     }
 
+    /* dup2(fd, fd): same descriptor, no reference change, still usable. */
+    {
+        fd_table_t table;
+        fd_table_init(&table);
+        pipe_t *x = pipe_create();
+        if (x == NULL) {
+            fails |= 1u << 7;
+        } else {
+            int rfd = fd_alloc_kind(&table, FD_KIND_PIPE_R, x);
+            pipe_ref_read(x);
+            int wfd = fd_alloc_kind(&table, FD_KIND_PIPE_W, x);
+            pipe_ref_write(x);
+            if (rfd < 0 || wfd < 0 || fd_dup2(&table, (uint32_t)wfd, (uint32_t)wfd) != wfd) fails |= 1u << 7;
+            if (pipe_write_refs(x) != 1 || pipe_read_refs(x) != 1) fails |= 1u << 7;
+            if (fd_entry(&table, (uint32_t)wfd)->kind != FD_KIND_PIPE_W) fails |= 1u << 7;
+            if (fd_dup2(&table, (uint32_t)wfd, 99) != VFS_EINVAL) fails |= 1u << 7;
+            if (fd_dup2(&table, 99, (uint32_t)wfd) != VFS_EINVAL) fails |= 1u << 7;
+            (void)fd_close(&table, (uint32_t)rfd);
+            (void)fd_close(&table, (uint32_t)wfd);
+            fd_close_all(&table);
+        }
+    }
+
+    /* Pool baseline: all eight pipes are creatable and reusable. */
+    {
+        pipe_t *hold[PIPE_MAX];
+        uint32_t n = 0;
+        for (; n < PIPE_MAX; n++) {
+            hold[n] = pipe_create();
+            if (hold[n] == NULL) {
+                break;
+            }
+        }
+        if (n != PIPE_MAX) fails |= 1u << 8;
+        if (pipe_create() != NULL) fails |= 1u << 8; /* pool exhausted, as expected */
+        for (uint32_t i = 0; i < n; i++) {
+            pipe_ref_read(hold[i]);
+            pipe_close_read(hold[i]);
+        }
+        pipe_t *again = pipe_create();
+        if (again == NULL) fails |= 1u << 8;
+        pipe_abandon(again);
+    }
+
     char detail[170];
     if (fails == 0) {
         ksnprintf(detail, sizeof(detail),
-                  "write/read, EOF, broken pipe, blocking reader/writer, dup2 references, ring-3 child output + exit cleanup all verified");
+                  "write/read, EOF, broken pipe, blocking reader/writer, dup2 references + same-fd, pool reuse, ring-3 child output + exit cleanup all verified");
     } else {
         ksnprintf(detail, sizeof(detail), "failure bitmask 0x%x", fails);
     }

@@ -98,6 +98,18 @@ void pipe_close_write(pipe_t *p)
     irq_restore(flags);
 }
 
+void pipe_abandon(pipe_t *p)
+{
+    if (p == NULL) {
+        return;
+    }
+    const uint64_t flags = irq_save();
+    if (p->read_refs == 0 && p->write_refs == 0) {
+        p->used = false;
+    }
+    irq_restore(flags);
+}
+
 uint32_t pipe_read_refs(pipe_t *p)
 {
     return p ? p->read_refs : 0;

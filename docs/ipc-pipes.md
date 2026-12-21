@@ -99,6 +99,24 @@ All existing syscall numbers are unchanged.
   syntax errors, a missing executable in a pipeline, and the stage limit;
   afterwards `ps` shows no leftover children.
 
+## Post-implementation audit (M6.6.1)
+
+| Edge case | Result |
+|---|---|
+| `dup2(fd, fd)` | already correct: returns `fd`, closes/replaces nothing, leaves reference counts unchanged (now explicitly tested) |
+| `dup2` invalid/wide descriptors | fixed: fd arguments are checked against `FD_MAX` before narrowing, so `dup2(0x100000003, ...)` returns `EBADF` instead of acting on fd 3 |
+| `SYS_PIPE` read-fd allocation failure | fixed: the pipe object was leaked; it is now abandoned when no descriptor references it |
+| `SYS_PIPE` write-fd failure | correct: closing the read descriptor releases the object |
+| `SYS_PIPE` copy-out failure | correct: both descriptors are closed and the object is released |
+| Reader closed while writers block | correct: writers wake and return `EPIPE` |
+| Writer closed while readers block | correct: readers wake, drain buffered data, then get EOF |
+| Spawn stdio inheritance | correct: `fd_copy_from` adds references; process destruction releases them |
+| Pool reuse | verified: eight pipes can be created, exhausted, released and created again |
+
+The audit added kernel checks (same-fd `dup2`, pool baseline) and ring-3
+checks (`dup2(fd, fd)`, wide-fd rejection, repeated `SYS_PIPE` failures against
+a full descriptor table followed by eight successful create/close rounds).
+
 ## Known limitations
 
 - Anonymous pipes only: no named pipes, sockets, shared memory or message

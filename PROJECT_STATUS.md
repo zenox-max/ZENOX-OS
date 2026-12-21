@@ -474,6 +474,16 @@ panic path de-duplicated on serial.
 - `strstr` was missing from the kernel string library and `ZX_EPIPE` from the
   user ABI header.
 
+**M6.6.1 (IPC audit)**:
+
+- `SYS_PIPE` leaked the pipe object when the read descriptor could not be
+  allocated (descriptor-table exhaustion); it is now abandoned explicitly.
+- Descriptor arguments were narrowed to 32 bits before validation, so a value
+  like `0x100000003` acted on fd 3 for `close`, `read`, `write`, `seek`,
+  `getdents` and `dup2`; all now return `EBADF` for wide values.
+- `dup2(fd, fd)` was already correct; explicit kernel and ring-3 tests were
+  added, together with pipe-pool reuse tests.
+
 **M5 stage 4.2**:
 
 - `__chkstk` was a no-op, so a large stack frame could skip over the guard page

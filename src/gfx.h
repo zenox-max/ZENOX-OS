@@ -11,6 +11,7 @@ const zx_framebuffer_t *gfx_info(void);
 
 /* Default framebuffer compatibility interface (console.c uses this). */
 const fb_t *gfx_context(void);
+const fb_t *gfx_live_context(void);
 void gfx_fill_rect(int x, int y, int w, int h, uint32_t rgb);
 void gfx_draw_glyph(int x, int y, uint8_t ch, uint32_t fg, uint32_t bg);
 void gfx_draw_text(int x, int y, const char *s, uint32_t fg, uint32_t bg);
@@ -50,3 +51,5 @@ bool gfx_ctx_blit(fb_t *dst, int dx, int dy, const fb_t *src, int sx, int sy, in
  * out = (src * a + dst * (255 - a) + 127) / 255 per channel. */
 bool gfx_ctx_blend_pixel(fb_t *fb, int x, int y, uint32_t rgb, uint8_t alpha);
 bool gfx_ctx_blend_rect(fb_t *fb, int x, int y, int w, int h, uint32_t rgb, uint8_t alpha);
+bool gfx_ctx_draw_glyph(fb_t *fb, int x, int y, uint8_t ch, uint32_t fg, uint32_t bg);
+bool gfx_ctx_scroll_up(fb_t *fb, int x, int y, int w, int h, int lines, uint32_t bg);

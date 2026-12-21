@@ -1,28 +1,12 @@
 #include "console.h"
 #include "gfx.h"
+#include "fb.h"
+#include "terminal.h"
+#include "console_backend.h"
 #include "font8x16.h"
 #include "serial.h"
 #include "string.h"
 #include "version.h"
-
-/* Set while the panic path writes directly to the live framebuffer. */
-static bool g_direct_output;
-
-#define TOPBAR_H 32
-#define BOTBAR_H 26
-#define MARGIN_X 16
-#define TERM_TOP_GAP 10
-#define TERM_BOTTOM_GAP 10
-
-static int g_width;
-static int g_height;
-static int g_origin_x;
-static int g_origin_y;
-static int g_cols;
-static int g_rows;
-static int g_cur_row;
-static int g_cur_col;
-static uint32_t g_fg = ZX_COLOR_TEXT;
 
 /* ------------------------------------------------------------------ */
 /* Tiny printf implementation                                          */
@@ -192,246 +176,88 @@ int kprintf(const char *fmt, ...)
 }
 
 /* ------------------------------------------------------------------ */
-/* Framebuffer terminal                                                */
+/* Console: policy over the terminal core and the framebuffer backend   */
 /* ------------------------------------------------------------------ */
-static inline int cell_x(int col)
+static con_backend_t g_backend;
+static terminal_t g_term;
+
+static void console_present(void *ctx)
 {
-    return g_origin_x + col * ZENOX_FONT_WIDTH;
-}
-
-static inline int cell_y(int row)
-{
-    return g_origin_y + row * ZENOX_FONT_HEIGHT;
-}
-
-static void cursor_erase(void)
-{
-    gfx_fill_rect(cell_x(g_cur_col), cell_y(g_cur_row) + ZENOX_FONT_HEIGHT - 1,
-                  ZENOX_FONT_WIDTH, 1, ZX_COLOR_BG);
-}
-
-static void cursor_draw(void)
-{
-    gfx_fill_rect(cell_x(g_cur_col), cell_y(g_cur_row) + ZENOX_FONT_HEIGHT - 1,
-                  ZENOX_FONT_WIDTH, 1, ZX_COLOR_ACCENT);
-}
-
-static void fb_scroll(void)
-{
-    gfx_scroll_up(g_origin_x, g_origin_y, g_cols * ZENOX_FONT_WIDTH,
-                  g_rows * ZENOX_FONT_HEIGHT, ZENOX_FONT_HEIGHT, ZX_COLOR_BG);
-}
-
-static void fb_newline(void)
-{
-    g_cur_col = 0;
-    g_cur_row++;
-    if (g_cur_row >= g_rows) {
-        fb_scroll();
-        g_cur_row = g_rows - 1;
-    }
-}
-
-static void draw_str_seq(int *x, int y, const char *s, uint32_t fg)
-{
-    gfx_draw_text(*x, y, s, fg, ZX_COLOR_BAR);
-    *x += (int)strlen(s) * ZENOX_FONT_WIDTH;
-}
-
-static void draw_bars(void)
-{
-    /* ---- top bar ---- */
-    gfx_fill_rect(0, 0, g_width, TOPBAR_H, ZX_COLOR_BAR);
-    gfx_fill_rect(0, TOPBAR_H - 1, g_width, 1, ZX_COLOR_BARLINE);
-
-    int ty = (TOPBAR_H - ZENOX_FONT_HEIGHT) / 2;
-    int tx = MARGIN_X;
-    gfx_fill_rect(tx, ty, 16, 16, ZX_COLOR_ACCENT);
-    gfx_draw_glyph(tx + 4, ty, 'Z', ZX_COLOR_BG, ZX_COLOR_ACCENT);
-
-    int x = tx + 16 + 8;
-    draw_str_seq(&x, ty, "ENOX OS", ZX_COLOR_WHITE);
-    draw_str_seq(&x, ty, " v" ZENOX_VERSION, ZX_COLOR_ACCENT);
-    draw_str_seq(&x, ty, "  |  UEFI " ZENOX_ARCH, ZX_COLOR_DIM);
-
-    /* ---- bottom bar ---- */
-    int by = g_height - BOTBAR_H;
-    gfx_fill_rect(0, by, g_width, BOTBAR_H, ZX_COLOR_BAR);
-    gfx_fill_rect(0, by, g_width, 1, ZX_COLOR_BARLINE);
-
-    int ty2 = by + (BOTBAR_H - ZENOX_FONT_HEIGHT) / 2;
-    int bx = MARGIN_X;
-    draw_str_seq(&bx, ty2, "ZENOX", ZX_COLOR_ACCENT);
-    draw_str_seq(&bx, ty2, " kernel shell  |  'help' lists commands  |  Up/Down history  |  Tab completes", ZX_COLOR_DIM);
-
-    const char *right = "PS/2 keyboard  |  COM1 115200  |  PIT 100 Hz";
-    int rx = g_width - MARGIN_X - (int)strlen(right) * ZENOX_FONT_WIDTH;
-    if (rx > bx + 8) {
-        gfx_draw_text(rx, ty2, right, ZX_COLOR_DIM, ZX_COLOR_BAR);
-    }
-}
-
-void con_update_status(uint64_t uptime_seconds, uint64_t free_mib)
-{
-    if (!g_cols) {
-        return;
-    }
-    char up[16];
-    char mem[24];
-    uint64_t h = uptime_seconds / 3600;
-    uint64_t m = (uptime_seconds / 60) % 60;
-    uint64_t s = uptime_seconds % 60;
-    ksnprintf(up, sizeof(up), "%02llu:%02llu:%02llu",
-              (unsigned long long)h, (unsigned long long)m, (unsigned long long)s);
-    ksnprintf(mem, sizeof(mem), "%llu MiB", (unsigned long long)free_mib);
-
-    const char *l1 = "UPTIME ";
-    const char *sep = "  |  ";
-    const char *l2 = "FREE ";
-    int total = ((int)strlen(l1) + 8 + (int)strlen(sep) + (int)strlen(l2) + (int)strlen(mem)) * ZENOX_FONT_WIDTH;
-    int ty = (TOPBAR_H - ZENOX_FONT_HEIGHT) / 2;
-    int x = g_width - MARGIN_X - total;
-    int clear_from = x - 16;
-
-    gfx_fill_rect(clear_from, 0, g_width - clear_from, TOPBAR_H - 1, ZX_COLOR_BAR);
-    draw_str_seq(&x, ty, l1, ZX_COLOR_DIM);
-    draw_str_seq(&x, ty, up, ZX_COLOR_ACCENT);
-    draw_str_seq(&x, ty, sep, ZX_COLOR_BARLINE);
-    draw_str_seq(&x, ty, l2, ZX_COLOR_DIM);
-    draw_str_seq(&x, ty, mem, ZX_COLOR_ACCENT);
-    gfx_fill_rect(0, TOPBAR_H - 1, g_width, 1, ZX_COLOR_BARLINE);
+    (void)ctx;
     (void)gfx_present();
 }
 
 void console_init(void)
 {
-    const zx_framebuffer_t *fb = gfx_info();
-    g_width = (int)fb->width;
-    g_height = (int)fb->height;
+    const zx_framebuffer_t *fbi = gfx_info();
+    const int width = (int)fbi->width;
+    const int height = (int)fbi->height;
+    const int margin_x = 16;
+    const int top_bar = 32;
+    const int bottom_bar = 26;
+    const int gap_top = 10;
+    const int gap_bottom = 10;
+    int cols = (width - 2 * margin_x) / ZENOX_FONT_WIDTH;
+    int rows = (height - top_bar - bottom_bar - gap_top - gap_bottom) / ZENOX_FONT_HEIGHT;
+    if (cols < 20) {
+        cols = 20;
+    }
+    if (rows < 4) {
+        rows = 4;
+    }
 
-    g_origin_x = MARGIN_X;
-    g_origin_y = TOPBAR_H + TERM_TOP_GAP;
-    g_cols = (g_width - 2 * MARGIN_X) / ZENOX_FONT_WIDTH;
-    int term_h = g_height - TOPBAR_H - BOTBAR_H - TERM_TOP_GAP - TERM_BOTTOM_GAP;
-    g_rows = term_h / ZENOX_FONT_HEIGHT;
-    if (g_cols < 20) g_cols = 20;
-    if (g_rows < 4) g_rows = 4;
+    con_backend_init(&g_backend, (fb_t *)gfx_context(), (fb_t *)gfx_live_context(),
+                     margin_x, top_bar + gap_top, cols, rows, top_bar, bottom_bar,
+                     console_present);
+    terminal_init(&g_term, &g_con_backend_ops, &g_backend, cols, rows);
+    terminal_set_color(&g_term, ZX_COLOR_TEXT);
+    terminal_set_background(&g_term, ZX_COLOR_BG);
 
-    gfx_fill_rect(0, 0, g_width, g_height, ZX_COLOR_BG);
-    draw_bars();
-    g_cur_row = 0;
-    g_cur_col = 0;
-    g_fg = ZX_COLOR_TEXT;
-    cursor_draw();
+    (void)gfx_ctx_fill_rect((fb_t *)gfx_context(), 0, 0, width, height, ZX_COLOR_BG);
+    con_backend_draw_bars(&g_backend);
+    g_con_backend_ops.cursor(&g_backend, 0, 0);
 }
 
 void console_clear(void)
 {
-    gfx_fill_rect(g_origin_x, g_origin_y, g_cols * ZENOX_FONT_WIDTH,
-                  g_rows * ZENOX_FONT_HEIGHT, ZX_COLOR_BG);
-    draw_bars();
-    g_cur_row = 0;
-    g_cur_col = 0;
-    cursor_draw();
+    terminal_clear(&g_term);
+    con_backend_draw_bars(&g_backend);
     (void)gfx_present();
 }
 
 void con_set_color(uint32_t rgb)
 {
-    g_fg = rgb;
+    terminal_set_color(&g_term, rgb);
 }
 
 void con_reset_color(void)
 {
-    g_fg = ZX_COLOR_TEXT;
+    terminal_set_color(&g_term, ZX_COLOR_TEXT);
 }
 
 uint32_t con_color(void)
 {
-    return g_fg;
+    return terminal_color(&g_term);
 }
 
-int console_cols(void) { return g_cols; }
-int console_rows(void) { return g_rows; }
-int console_cursor_row(void) { return g_cur_row; }
-int console_cursor_col(void) { return g_cur_col; }
+int console_cols(void) { return g_term.cols; }
+int console_rows(void) { return g_term.rows; }
+int console_cursor_row(void) { return g_term.cur_row; }
+int console_cursor_col(void) { return g_term.cur_col; }
 
 void con_move_cursor(int row, int col)
 {
-    cursor_erase();
-    if (row < 0) row = 0;
-    if (row >= g_rows) row = g_rows - 1;
-    if (col < 0) col = 0;
-    if (col >= g_cols) col = g_cols - 1;
-    g_cur_row = row;
-    g_cur_col = col;
-    cursor_draw();
-    (void)gfx_present();
+    terminal_move_cursor(&g_term, row, col);
 }
 
 void con_clear_eol(void)
 {
-    cursor_erase();
-    int x = cell_x(g_cur_col);
-    int y = cell_y(g_cur_row);
-    gfx_fill_rect(x, y, g_cols * ZENOX_FONT_WIDTH - (x - g_origin_x),
-                  ZENOX_FONT_HEIGHT, ZX_COLOR_BG);
-    cursor_draw();
-    (void)gfx_present();
+    terminal_clear_line(&g_term);
 }
 
 void con_fb_putc(char c, uint32_t fg)
 {
-    if (!g_cols) {
-        return;
-    }
-    const bool direct = g_direct_output;
-    if (c == '\t') {
-        int n = 8 - (g_cur_col & 7);
-        while (n-- > 0) {
-            con_fb_putc(' ', fg);
-        }
-        return;
-    }
-    if (!direct) {
-        cursor_erase();
-    }
-    switch (c) {
-    case '\n':
-        if (direct) {
-            /* Panic path: never scroll the back buffer; clamp at the bottom. */
-            g_cur_col = 0;
-            if (g_cur_row + 1 < g_rows) {
-                g_cur_row++;
-            }
-        } else {
-            fb_newline();
-        }
-        break;
-    case '\r':
-        g_cur_col = 0;
-        break;
-    case '\b':
-        if (g_cur_col > 0) g_cur_col--;
-        break;
-    default:
-        if (direct) {
-            gfx_draw_glyph_live(cell_x(g_cur_col), cell_y(g_cur_row), (uint8_t)c, fg, ZX_COLOR_BG);
-        } else {
-            gfx_draw_glyph(cell_x(g_cur_col), cell_y(g_cur_row), (uint8_t)c, fg, ZX_COLOR_BG);
-        }
-        g_cur_col++;
-        if (g_cur_col >= g_cols) {
-            g_cur_col = 0;
-            if (g_cur_row + 1 < g_rows) g_cur_row++;
-            else if (!direct) fb_newline();
-        }
-        break;
-    }
-    if (!direct) {
-        cursor_draw();
-        (void)gfx_present();
-    }
+    terminal_putc_attr(&g_term, c, fg);
 }
 
 static void serial_mirror(char c)
@@ -448,14 +274,14 @@ static void serial_mirror(char c)
 void con_putc(char c)
 {
     if (c == '\t') {
-        int n = 8 - (g_cur_col & 7);
+        int n = 8 - (g_term.cur_col & 7);
         while (n-- > 0) {
             con_putc(' ');
         }
         return;
     }
     serial_mirror(c);
-    con_fb_putc(c, g_fg);
+    terminal_putc(&g_term, c);
 }
 
 void con_write(const char *s)
@@ -465,13 +291,21 @@ void con_write(const char *s)
     }
 }
 
-/* Framebuffer-only output: used by the panic path after serial output so a
- * broken console cannot recurse through the mirror. */
+/* Panic output: draw straight to the live framebuffer, bypassing the back
+ * buffer and presentation entirely. Serial is written first by the caller. */
 void con_write_fb_only(const char *s)
 {
-    g_direct_output = true;
+    fb_t *const saved_target = g_backend.target;
+    g_backend.target = (fb_t *)gfx_live_context();
+    g_backend.direct = true;
     while (*s) {
-        con_fb_putc(*s++, ZX_COLOR_RED);
+        terminal_putc_attr(&g_term, *s++, ZX_COLOR_RED);
     }
-    g_direct_output = false;
+    g_backend.direct = false;
+    g_backend.target = saved_target;
+}
+
+void con_update_status(uint64_t uptime_seconds, uint64_t free_mib)
+{
+    con_backend_update_status(&g_backend, uptime_seconds, free_mib);
 }

@@ -222,6 +222,52 @@ needed.
 and suppresses presentation. The panic path therefore works whether or not a
 back buffer exists (serial output remains primary).
 
+## Console architecture (M7.1.4)
+
+Three layers, each with one job:
+
+```
+terminal (src/terminal.c)        character grid state: cursor, wrapping,
+        |                        scrolling policy, attributes, clear ops
+        v  terminal_backend_t vtable
+console backend (src/console_backend.c)  framebuffer rendering: glyph cells,
+        |                        cursor underline, line/screen clears, scroll,
+        |                        status bars, presentation
+        v
+console policy (src/console.c)   geometry, palette, serial mirroring, public API
+```
+
+- **Terminal core**: no framebuffer access at all - it only calls the vtable
+  (`draw_cell`, `clear_cells`, `scroll_up`, `clear_screen`, `cursor`,
+  `present`). It owns `cols`, `rows`, `cur_row`, `cur_col`, `fg`, `bg` and the
+  newline/wrap/scroll rules. Degenerate dimensions (0x0) make it inert.
+- **Backend**: owns a `con_backend_t` context (target `fb_t`, display `fb_t`,
+  terminal origin, dimensions, bar heights, cursor state, present hook,
+  direct-mode flag). All drawing goes through the context renderer
+  (`gfx_ctx_*`), so it works on the live framebuffer, the back buffer or a
+  RAM-backed test buffer. The cursor is erased before a cell is redrawn and
+  re-drawn afterwards, exactly as before.
+- **Policy** (`console.c`): computes geometry from the framebuffer, sets the
+  palette, mirrors text to serial, exposes the unchanged public API.
+- **Presentation**: the backend's `present` hook calls `gfx_present()`
+  (damage-only, back buffer when active). The panic path sets the backend's
+  `direct` flag, re-points its target at the live framebuffer, and draws
+  glyphs there with no cursor and no presentation.
+- **Initialization**: the terminal initializes with no framebuffer dependency
+  (only a vtable); `console_init` wires it to the backend after `gfx_init`.
+  Backend or back-buffer failures never corrupt terminal state and boot
+  continues on the direct path.
+- **Serial independence**: `con_putc` mirrors to COM1 before terminal
+  rendering; `serial_write` has no graphics dependency, and the panic handler
+  writes serial first.
+
+Tests (`terminal core + console backend` suite) cover the terminal state
+machine with a mock backend (advance, newline, wrap, scroll, tab stops, clear,
+clear-line, cursor clamping, attributes, degenerate dimensions) and the backend
+on a RAM framebuffer (glyph placement against the font bitmap, cursor
+draw/erase, line clearing, direct mode without presentation, status-bar rows
+untouched by terminal output, sentinels).
+
 ## Known limitations
 
 - Converting (different-format) blits into an overlapping region are best

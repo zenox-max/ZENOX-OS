@@ -16,6 +16,8 @@
 #include "virtio_blk.h"
 #include "pci.h"
 #include "fb.h"
+#include "terminal.h"
+#include "console_backend.h"
 #include "partition.h"
 #include "vfs.h"
 #include "rootfs.h"
@@ -5543,6 +5545,232 @@ static void test_backbuffer(void)
     }
     test_report(fails == 0, "back buffer + presentation + damage", detail);
 }
+typedef struct {
+    int draws;
+    int scrolls;
+    int clears;
+    int cursor_calls;
+    int presents;
+    char last_ch;
+    int last_row;
+    int last_col;
+    uint32_t last_fg;
+    int clear_col;
+    int clear_count;
+    int cur_row;
+    int cur_col;
+} term_mock_t;
+
+static term_mock_t g_mock;
+
+static void mock_draw(void *ctx, int row, int col, char ch, uint32_t fg, uint32_t bg)
+{
+    term_mock_t *m = (term_mock_t *)ctx;
+    (void)bg;
+    m->draws++;
+    m->last_ch = ch;
+    m->last_row = row;
+    m->last_col = col;
+    m->last_fg = fg;
+}
+
+static void mock_clear_cells(void *ctx, int row, int col, int count, uint32_t bg)
+{
+    term_mock_t *m = (term_mock_t *)ctx;
+    (void)row;
+    (void)bg;
+    m->clear_col = col;
+    m->clear_count = count;
+}
+
+static void mock_scroll(void *ctx, int lines, uint32_t bg)
+{
+    term_mock_t *m = (term_mock_t *)ctx;
+    (void)lines;
+    (void)bg;
+    m->scrolls++;
+}
+
+static void mock_clear_screen(void *ctx, uint32_t bg)
+{
+    term_mock_t *m = (term_mock_t *)ctx;
+    (void)bg;
+    m->clears++;
+}
+
+static void mock_cursor(void *ctx, int row, int col)
+{
+    term_mock_t *m = (term_mock_t *)ctx;
+    m->cursor_calls++;
+    m->cur_row = row;
+    m->cur_col = col;
+}
+
+static void mock_present(void *ctx)
+{
+    term_mock_t *m = (term_mock_t *)ctx;
+    m->presents++;
+}
+
+static const terminal_backend_t g_mock_ops = {
+    .draw_cell = mock_draw,
+    .clear_cells = mock_clear_cells,
+    .scroll_up = mock_scroll,
+    .clear_screen = mock_clear_screen,
+    .cursor = mock_cursor,
+    .present = mock_present,
+};
+
+static int g_backend_presents;
+
+static void count_present(void *ctx)
+{
+    (void)ctx;
+    g_backend_presents++;
+}
+
+static uint32_t ram_pixel(const fb_t *fb, int x, int y)
+{
+    uint32_t v = 0;
+    memcpy(&v, fb->base + (uint64_t)y * fb->pitch + (uint64_t)x * 4u, 4);
+    return v;
+}
+
+static void test_terminal(void)
+{
+    unsigned fails = 0;
+    terminal_t term;
+
+    /* ---------------- terminal core with a mock backend ---------------- */
+    memset(&g_mock, 0, sizeof(g_mock));
+    terminal_init(&term, &g_mock_ops, &g_mock, 20, 5);
+    if (term.cols != 20 || term.rows != 5) fails |= 1u << 0;
+    terminal_putc(&term, 'A');
+    if (g_mock.draws != 1 || g_mock.last_ch != 'A' || g_mock.last_row != 0 || g_mock.last_col != 0) fails |= 1u << 1;
+    if (g_mock.cur_row != 0 || g_mock.cur_col != 1 || g_mock.presents != 1) fails |= 1u << 1;
+    terminal_putc(&term, '\n');
+    if (term.cur_row != 1 || term.cur_col != 0) fails |= 1u << 1;
+    terminal_putc(&term, '\b');
+    if (term.cur_col != 0) fails |= 1u << 1;
+
+    terminal_init(&term, &g_mock_ops, &g_mock, 20, 5);
+    for (int i = 0; i < 20; i++) {
+        terminal_putc(&term, 'x');
+    }
+    if (term.cur_row != 1 || term.cur_col != 0) fails |= 1u << 2; /* wrap */
+
+    memset(&g_mock, 0, sizeof(g_mock));
+    terminal_init(&term, &g_mock_ops, &g_mock, 20, 2);
+    terminal_putc(&term, '\n');
+    terminal_putc(&term, '\n');
+    if (g_mock.scrolls != 1 || term.cur_row != 1) fails |= 1u << 3;
+    terminal_putc(&term, '\n');
+    if (g_mock.scrolls != 2 || term.cur_row != 1) fails |= 1u << 3;
+
+    memset(&g_mock, 0, sizeof(g_mock));
+    terminal_init(&term, &g_mock_ops, &g_mock, 20, 5);
+    terminal_putc(&term, '\t');
+    if (g_mock.draws != 8 || term.cur_col != 8) fails |= 1u << 4; /* tab stop */
+    terminal_putc(&term, 'x');
+    terminal_putc(&term, '\t');
+    if (term.cur_col != 16) fails |= 1u << 4;
+
+    terminal_init(&term, &g_mock_ops, &g_mock, 20, 5);
+    terminal_putc(&term, 'A');
+    terminal_clear(&term);
+    if (g_mock.clears != 1 || term.cur_row != 0 || term.cur_col != 0) fails |= 1u << 5;
+    terminal_move_cursor(&term, 2, 5);
+    terminal_clear_line(&term);
+    if (g_mock.clear_col != 5 || g_mock.clear_count != 15) fails |= 1u << 5;
+    terminal_move_cursor(&term, 99, 99);
+    if (term.cur_row != 4 || term.cur_col != 19) fails |= 1u << 5;
+
+    terminal_set_color(&term, 0xFF0000);
+    terminal_putc(&term, 'Z');
+    if (g_mock.last_fg != 0xFF0000u || terminal_color(&term) != 0xFF0000u) fails |= 1u << 6;
+
+    memset(&g_mock, 0, sizeof(g_mock));
+    terminal_init(&term, &g_mock_ops, &g_mock, 0, 0); /* inert without dimensions */
+    terminal_putc(&term, 'A');
+    terminal_clear(&term);
+    if (g_mock.draws != 0 || g_mock.clears != 0) fails |= 1u << 7;
+
+    /* ---------------- backend over a RAM framebuffer ---------------- */
+    static uint8_t ram[64 * 64 * 4 + 128];
+    memset(ram, 0x5A, sizeof(ram));
+    fb_t rfb;
+    if (!fb_init_ram(&rfb, ram + 64, 64 * 64 * 4, 64, 64, 64 * 4, FB_FORMAT_RGB, 0, 0, 0)) fails |= 1u << 8;
+
+    g_backend_presents = 0;
+    con_backend_t b;
+    con_backend_init(&b, &rfb, &rfb, 0, 0, 8, 4, 0, 0, count_present);
+    terminal_t tt;
+    terminal_init(&tt, &g_con_backend_ops, &b, 8, 4);
+    terminal_set_color(&tt, 0xFFFFFF);
+    terminal_set_background(&tt, ZX_COLOR_BG);
+    terminal_putc(&tt, 'A');
+    /* 'A' row 2 of the font is 0x18: pixels x=3,4 at y=2. */
+    if (ram_pixel(&rfb, 3, 2) != fb_pack(&rfb, 0xFFFFFF)) fails |= 1u << 8;
+    if (ram_pixel(&rfb, 0, 0) != fb_pack(&rfb, ZX_COLOR_BG)) fails |= 1u << 8;
+    if (g_backend_presents != 1) fails |= 1u << 8; /* presented after the update */
+
+    const uint32_t accent = fb_pack(&rfb, ZX_COLOR_ACCENT);
+    if (ram_pixel(&rfb, 8, 15) != accent) fails |= 1u << 9; /* cursor under (0,1) */
+    terminal_move_cursor(&tt, 1, 1);
+    if (ram_pixel(&rfb, 8, 15) != fb_pack(&rfb, ZX_COLOR_BG)) fails |= 1u << 9; /* old cursor erased */
+    if (ram_pixel(&rfb, 8, 31) != accent) fails |= 1u << 9; /* new cursor drawn */
+
+    terminal_move_cursor(&tt, 0, 0);
+    terminal_clear_line(&tt);
+    if (ram_pixel(&rfb, 3, 2) != fb_pack(&rfb, ZX_COLOR_BG)) fails |= 1u << 10; /* row cleared */
+
+    g_backend_presents = 0;
+    b.direct = true;
+    terminal_putc(&tt, 'B');
+    b.direct = false;
+    if (g_backend_presents != 0) fails |= 1u << 11; /* panic path never presents */
+
+    /* Status bars are outside the terminal area and stay untouched. */
+    con_backend_t bb;
+    con_backend_init(&bb, &rfb, &rfb, 0, 16, 8, 2, 16, 8, count_present);
+    con_backend_draw_bars(&bb);
+    if (ram_pixel(&rfb, 10, 14) != fb_pack(&rfb, ZX_COLOR_BAR)) fails |= 1u << 12;
+    static uint8_t bar_before[16 * 64 * 4];
+    memcpy(bar_before, rfb.base, sizeof(bar_before));
+    terminal_t bt;
+    terminal_init(&bt, &g_con_backend_ops, &bb, 8, 2);
+    terminal_set_color(&bt, 0xFFFFFF);
+    terminal_set_background(&bt, ZX_COLOR_BG);
+    terminal_putc(&bt, 'C');
+    if (memcmp(bar_before, rfb.base, sizeof(bar_before)) != 0) fails |= 1u << 12;
+
+    /* Sentinels around the RAM buffer. */
+    for (uint32_t i = 0; i < 64; i++) {
+        if (ram[i] != 0x5A || ram[64 + 64 * 64 * 4 + i] != 0x5A) {
+            fails |= 1u << 13;
+            break;
+        }
+    }
+
+    /* ---------------- integration with the live console ---------------- */
+    if (console_cols() <= 0 || console_rows() <= 0) fails |= 1u << 14;
+    con_write("T");
+    if (gfx_using_backbuffer() && fb_damage_pending((fb_t *)gfx_context())) {
+        fails |= 1u << 14; /* presented, so no pending damage */
+    }
+    if (gfx_using_backbuffer() && gfx_context()->base == gfx_live_context()->base) {
+        fails |= 1u << 15; /* panic target is independent of the back buffer */
+    }
+
+    char detail[190];
+    if (fails == 0) {
+        ksnprintf(detail, sizeof(detail),
+                  "terminal advance/newline/wrap/scroll/tab/clear/attributes/degenerate, backend glyph+cursor+clear+direct+bars on RAM fb, damage drained");
+    } else {
+        ksnprintf(detail, sizeof(detail), "failure bitmask 0x%x", fails);
+    }
+    test_report(fails == 0, "terminal core + console backend", detail);
+}
 static int cmd_selftest(int argc, char **argv)
 {
     (void)argc;
@@ -5588,6 +5816,7 @@ static int cmd_selftest(int argc, char **argv)
     test_fb();
     test_render();
     test_backbuffer();
+    test_terminal();
     test_partition();
     test_fs();
     test_file_io();

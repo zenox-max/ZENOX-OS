@@ -77,6 +77,12 @@ repaints.
   switch: the default context struct is reused. Capture the base address.
 - Allocate a back buffer only after the PMM is initialized, seed it with the
   current screen, and always keep a direct-to-live path for panics.
+- Keep terminal state (cursor, wrap, scroll policy) free of framebuffer
+  calls: it talks to a backend vtable. The backend owns glyph placement,
+  framing, cursor presentation and chrome; a policy layer owns geometry and
+  serial.
+- Set the terminal background attribute explicitly after init: it defaults to
+  black, not to the console palette background.
 - Avoid per-pixel function calls in hot loops; batch spans.
 - Never draw from interrupt context.
 - Keep a clean framebuffer-only text path for early boot and panic output.

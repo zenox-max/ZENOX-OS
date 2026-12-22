@@ -39,6 +39,20 @@ Verified on this machine (QEMU + OVMF, q35):
 See [PROJECT_STATUS.md](PROJECT_STATUS.md) for the detailed, evidence-based
 status.
 
+## Screenshots
+
+Desktop shell, M7.3.5.1 (QEMU + OVMF, 1280x720 framebuffer):
+
+| Desktop | Launcher |
+| --- | --- |
+| ![Desktop](artifacts/M7.3.5.1/screenshots/01-desktop-initial.png) | ![Launcher](artifacts/M7.3.5.1/screenshots/02-launcher-open.png) |
+
+| Window focused | Window unfocused |
+| --- | --- |
+| ![Window focused](artifacts/M7.3.5.1/screenshots/04-window-focused.png) | ![Window unfocused](artifacts/M7.3.5.1/screenshots/05-window-unfocused.png) |
+
+More captures per milestone under [artifacts/](artifacts/).
+
 ## Requirements
 
 - Windows with PowerShell (the build and run scripts are PowerShell).

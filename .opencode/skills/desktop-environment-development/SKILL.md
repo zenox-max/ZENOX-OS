@@ -28,6 +28,18 @@ which kernel features a desktop component actually runs on.
 - Details: `docs/compositor-protocol.md`, `docs/compositor-architecture.md`.
 - Still missing: decorations, focus, input routing, console/window layering.
 
+## Current implementation (M7.3.4: input routing)
+
+- The compositor owns the input stream (`SYS_INPUT`) and routes it: pointer
+  events to the topmost visible window under the pointer, keyboard events only
+  to the focused window, click-to-focus with raise.
+- Protocol v3 adds `INPUT`, `FOCUS_GAINED` and `FOCUS_LOST`; window-local
+  coordinates are used for interaction, global ones for reference.
+- Focus fallback on hide/destroy/crash is deterministic (topmost visible).
+- Clients never read `SYS_INPUT` themselves, so they cannot observe each
+  other's input.
+- Details: `docs/compositor-protocol.md`.
+
 ## Engineering responsibilities
 
 - Compositor: surfaces, damage tracking, frame scheduling, input routing.

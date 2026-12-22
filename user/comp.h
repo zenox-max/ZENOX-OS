@@ -13,7 +13,7 @@
  */
 #include "zxlib.h"
 
-#define COMP_PROTO_VERSION 2u
+#define COMP_PROTO_VERSION 3u
 #define COMP_MAX_DAMAGE    4u
 #define COMP_MAX_DIM       2048u
 #define COMP_BUFFERS       2u
@@ -40,7 +40,21 @@ enum {
     COMP_MSG_SHOW = 14,
     COMP_MSG_HIDE = 15,
     COMP_MSG_ACK = 16,    /* client -> compositor: non-commit operation done */
-    COMP_MSG_EVENT = 17   /* compositor -> client: event code (test scenario) */
+    COMP_MSG_EVENT = 17,  /* compositor -> client: event code (test scenario) */
+    COMP_MSG_INPUT = 18,  /* compositor -> client: routed input event */
+    COMP_MSG_FOCUS_GAINED = 19,
+    COMP_MSG_FOCUS_LOST = 20
+};
+
+/* COMP_MSG_INPUT kinds (m.event). Fields: buffer = button mask or key code,
+ * x/y = window-local pointer position, w/h = global pointer position,
+ * damage[0][0..1] = dx/dy, error = tick timestamp. */
+enum {
+    COMP_INPUT_POINTER_MOVE = 1,
+    COMP_INPUT_BUTTON_DOWN = 2,
+    COMP_INPUT_BUTTON_UP = 3,
+    COMP_INPUT_KEY_DOWN = 4,
+    COMP_INPUT_KEY_UP = 5
 };
 
 enum {

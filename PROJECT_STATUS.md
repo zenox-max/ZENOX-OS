@@ -677,6 +677,26 @@ Findings and the proposed architecture are in `docs/compositor-architecture.md`.
   client); ISO unchanged at 659,456 bytes; compositor 36,704 bytes, surftest
   27,488, winclient 27,776; composition buffer 3.52 MiB; four window surfaces
   at most 960,000 bytes (240,000 per window, double buffered).
+## M7.3.4 summary
+
+- **Input routing** (`user/compositor.c`, `user/input` path): the compositor is
+  the single consumer of `SYS_INPUT`, hit-tests the topmost visible window
+  under the pointer, routes pointer moves and press/release pairs (press
+  remembers the target), and implements click-to-focus with raise and
+  deterministic focus fallback on hide/destroy/crash.
+- **Protocol v3** (`user/comp.h`, `docs/compositor-protocol.md`): `INPUT`
+  (window-local + global coordinates, deltas, buttons, key codes, ticks),
+  `FOCUS_GAINED`, `FOCUS_LOST`; the v2 layout is preserved.
+- **Demo client** (`user/winclient.c`): test-only indicator squares for pointer,
+  key and focus state, with coalesced repaints when both buffers are held.
+- **Tests**: the demo's 13 composition phases and 9 routing-state assertions
+  (pointer/focus/z-order parsed from the compositor) plus the ring-3 input test
+  with QEMU monitor injection; composition pixels verified from screenshots.
+- **Measurements**: kernel 294,912 bytes (unchanged - no kernel change), ISO
+  659,456 bytes (unchanged), compositor 41,128, surftest 27,488, winclient
+  28,032 bytes; no new static kernel memory; event message 136 bytes; kernel
+  input ring 64 events; per-client pipe 4 KiB.
+
 ## Build status
 
 - `.\build.ps1` - **passing**. Produces

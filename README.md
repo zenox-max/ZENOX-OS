@@ -15,11 +15,12 @@ and is not in this repository yet.
 Verified on this machine (QEMU + OVMF, q35):
 
 - Boots from a FAT ESP directory **and** from a generated UEFI ISO.
-- Boot integration test: **55/55 checks passed** at 256 MiB, 2048 MiB and
-  5120 MiB, with SMP topology and `-cpu max` variants.
-- Kernel self-tests: **35/35 passed** (including ring-3 user processes,
+- Boot integration test: **78/78 checks passed** at 256 MiB, 2048 MiB and
+  5120 MiB, from the ESP and the ISO, with SMP topology and `-cpu max` variants.
+- Kernel self-tests: **58/58 passed** (including ring-3 user processes,
   preemption, stress/soak, ACPI, APIC, paging, protection, virtio-blk,
-  GPT/MBR partitions, VFS and read-only FAT12/16/32).
+  GPT/MBR partitions, VFS and FAT12/16/32 read/write, shared memory and display
+  output, terminal/console backend, and rendering benchmarks).
 - 4-level paging with W^X kernel protection, NX, and guarded kernel stacks.
 - ACPI table discovery (FADT/MADT/HPET), LAPIC + IOAPIC interrupt routing with
   a documented 8259 PIC fallback, an APIC timer tick, preemptive kernel

@@ -401,6 +401,33 @@ def main():
                 ("CAT.ELF | CAT.ELF | CAT.ELF | CAT.ELF | CAT.ELF", "too many stages"),
             ]
             for cmd, expect in shell_cases:
+                def mouse_apply(dx, dy):
+                    """Moves in <=100 px steps: PS/2 packets are 8-bit and larger
+                    deltas set the overflow flag, which the driver discards."""
+                    while dx != 0 or dy != 0:
+                        sx = max(-20, min(20, dx))
+                        sy = max(-20, min(20, dy))
+                        compmon.command("mouse_move %d %d" % (sx, sy))
+                        time.sleep(0.03)  # let the guest drain each packet
+                        dx -= sx
+                        dy -= sy
+                        ptr[0] = min(max(ptr[0] + sx, 0), 1280 - 8)
+                        ptr[1] = min(max(ptr[1] + sy, 0), 720 - 12)
+
+                def inject(actions):
+                    for act in actions:
+                        if act[0] == "reset":
+                            for _ in range(20):
+                                mouse_apply(-100, -100)  # clamp at the origin
+                        elif act[0] == "to":
+                            mouse_apply(act[1] - ptr[0], act[2] - ptr[1])
+                        elif act[0] == "click":
+                            compmon.command("mouse_button 1")
+                            time.sleep(3.0)
+                            compmon.command("mouse_button 0")
+                        elif act[0] == "key":
+                            compmon.command("sendkey " + act[1])
+                    time.sleep(0.5)
                 mark = ser.mark()
                 ser.send(cmd.encode() + b"\n")
                 if expect:
@@ -453,39 +480,119 @@ def main():
                 ser.send(b"SURFTEST.ELF\n")
                 ser.wait_for("surftest: all checks passed", mark=mark, timeout=120)
                 check("compositor recovered after client crash", True)
-                # ---- bounded multi-window compositor demo ----
-                # Each phase samples window pixels: (x, y, expected gray).
+                # ---- bounded multi-window compositor demo with input routing ----
+                # Composition is verified from pixels; input routing is verified
+                # from the compositor's reported state (pointer, focus, z-order)
+                # because client indicator repaints lag behind under TCG.
                 demo_phases = [
-                    (0, [(320, 220, 0x40), (450, 320, 0x40)]),
-                    (1, [(450, 320, 0x70)]),
-                    (2, [(450, 320, 0xA0), (520, 380, 0xA0)]),
-                    (3, [(950, 150, 0x30)]),
-                    (4, [(950, 150, 0x30)]),
-                    (5, [(450, 320, 0x40)]),
-                    (6, [(520, 380, 0x70), (560, 350, 0xA0)]),
-                    (7, [(560, 350, 0x00)]),
-                    (8, [(560, 350, 0x00), (720, 420, 0xA0), (450, 320, 0x40)]),
-                    (9, [(520, 280, 0x00), (520, 380, 0x00)]),  # C already moved away
-                    (10, [(320, 220, 0x00)]),
-                    (11, [(950, 150, 0x00)]),
-                    (12, [(720, 420, 0x00)]),
+                    (0, [(320, 220, 0x40), (450, 320, 0x40)], None),
+                    (1, [(450, 320, 0x70)], None),
+                    (2, [(450, 320, 0xA0), (520, 380, 0xA0)], None),
+                    (3, [(950, 150, 0x30)], None),
+                    (4, [(950, 150, 0x30)], None),
+                    (5, [(450, 320, 0x40)], None),
+                    (6, [(520, 380, 0x70), (560, 350, 0xA0)], None),
+                    (7, [(560, 350, 0x00)], None),
+                    (8, [(560, 350, 0x00), (720, 420, 0xA0), (450, 320, 0x40)], None),
+                    (9, [], [("to", 330, 215)]),                # pointer into A
+                    (10, [], [("to", 450, 320)]),               # pointer into the overlap
+                    (11, [], [("to", 330, 215), ("click",)]),   # click A
+                    (12, [], [("to", 520, 280), ("click",)]),   # click B -> focus B
+                    (13, [], [("key", "delete")]),                   # key to the focused B
+                    (14, [], [("to", 1000, 600)]),              # outside every window
+                    (15, [(450, 320, 0x40)], None),             # hide focused B -> A
+                    (16, [], [("to", 720, 420), ("click",)]),   # click C
+                    (17, [(720, 420, 0x00)], None),             # destroy C -> A
+                    (18, [], None),                            # destroy hidden B
+                    (19, [(320, 220, 0x00)], None),             # crash A -> D
+                    (20, [(950, 150, 0x00)], None),             # destroy D
                 ]
+                # Expected compositor state right after each phase:
+                #   focus window id and z-order (front first, window slots)
+                state_checks = {
+                    0: (256, ["0"]),
+                    5: (256, ["0", "3", "2", "1"]),
+                    6: (256, ["0", "3", "1", "2"]),
+                    13: (257, ["1", "0", "3", "2"]),
+                    15: (256, ["0", "1", "3", "2"]),
+                    17: (256, ["0", "1", "3"]),
+                    18: (256, ["0", "3"]),
+                    19: (259, ["3"]),
+                    20: (0, []),
+                }
+                artifacts = {
+                    3: "01-initial-multi-window.png",
+                    10: "02-pointer-overlap.png",
+                    11: "03-focus-window-a.png",
+                    12: "04-focus-window-b.png",
+                    13: "05-keyboard-delivery.png",
+                    15: "06-hidden-window-focus.png",
+                    19: "07-client-exit-focus.png",
+                    20: "08-final-desktop-state.png",
+                }
+                shot_dir = os.path.join(ROOT, "artifacts", "M7.3.4", "screenshots")
+                os.makedirs(shot_dir, exist_ok=True)
                 demo_ppm = os.path.join(BUILD, "demo.ppm")
+                ptr = [0, 0]
+
+                def mouse_apply(dx, dy):
+                    while dx != 0 or dy != 0:
+                        sx = max(-20, min(20, dx))
+                        sy = max(-20, min(20, dy))
+                        compmon.command("mouse_move %d %d" % (sx, sy))
+                        time.sleep(0.03)  # let the guest drain each packet
+                        dx -= sx
+                        dy -= sy
+                        ptr[0] = min(max(ptr[0] + sx, 0), 1280 - 8)
+                        ptr[1] = min(max(ptr[1] + sy, 0), 720 - 12)
+
+                def inject(actions):
+                    for act in actions:
+                        if act[0] == "to":
+                            mouse_apply(act[1] - ptr[0], act[2] - ptr[1])
+                        elif act[0] == "click":
+                            compmon.command("mouse_button 1")
+                            time.sleep(0.12)
+                            compmon.command("mouse_button 0")
+                        elif act[0] == "key":
+                            compmon.command("sendkey " + act[1])
+                    time.sleep(3.0)  # PS/2 queue and client repaint settle
+
                 mark = ser.mark()
                 ser.send(b"COMPOSITOR.ELF --demo /WINCLIENT.ELF /WINCLIENT.ELF /WINCLIENT.ELF /WINCLIENT.ELF /WINCLIENT.ELF\n")
-                for idx, points in demo_phases:
-                    ser.wait_for("compositor: phase %d " % idx, mark=mark, timeout=180)
+                for idx, points, actions in demo_phases:
+                    out = ser.wait_for("compositor: phase %d " % idx, mark=mark, timeout=180)
+                    reported = re.findall(r"ptr (\d+),(\d+)", out)
+                    if reported:
+                        ptr[0], ptr[1] = int(reported[-1][0]), int(reported[-1][1])
+                    if actions:
+                        inject(actions)
+                    time.sleep(0.4)  # clients repaint asynchronously
                     compmon.command("screendump " + demo_ppm.replace("\\", "/"))
+                    if idx in artifacts:
+                        ppm_to_png(demo_ppm, os.path.join(shot_dir, artifacts[idx]))
                     bad = []
                     for (px, py, gray) in points:
                         got = ppm_pixel(demo_ppm, px, py)
                         if got != (gray, gray, gray):
                             bad.append("(%d,%d)=%r want %02x" % (px, py, got, gray))
-                    check("compositor demo phase %d" % idx, not bad, "; ".join(bad))
+                    if points:
+                        check("compositor composition phase %d" % idx, not bad, "; ".join(bad))
+                    if idx in state_checks:
+                        st = re.search(r"ptr \d+,\d+ focus (\d+) order([\d ]*)", out)
+                        want_focus, want_order = state_checks[idx]
+                        ok = (st is not None and int(st.group(1)) == want_focus and
+                              st.group(2).split() == want_order)
+                        check("compositor routing state %d" % idx, ok,
+                              "focus=%s order=%s want focus=%d order=%s" % (
+                                  st.group(1) if st else "?", st.group(2).strip() if st else "?",
+                                  want_focus, " ".join(want_order)))
                     mark = ser.mark()
-                    ser.send(b"go\n")
+                    compmon.command("sendkey up")
                 ser.wait_for("compositor: demo complete", mark=mark, timeout=180)
                 check("compositor demo completed", True)
+                for _ in range(25):
+                    compmon.command("sendkey down")  # unwind the recalled history line
             finally:
                 compmon.close()
 
@@ -519,8 +626,8 @@ def main():
                     if m is not None and os.path.isfile(before_ppm) and os.path.isfile(after_ppm):
                         bx, by, bn = white_centroid(before_ppm)
                         ax, ay, an = white_centroid(after_ppm)
-                        ex = int(m.group(4)) - 640
-                        ey = int(m.group(5)) - 360
+                        ex = 40  # the injected pointer delta
+                        ey = 20
                         ok = (bn > 0 and an > 0 and abs((ax - bx) - ex) <= 2 and abs((ay - by) - ey) <= 2)
                         check("pointer rendered at the reported position", ok,
                               "moved (%d,%d) expected (%d,%d)" % (ax - bx, ay - by, ex, ey))

@@ -1,8 +1,9 @@
-# ZenoxOS Compositor Protocol v2 (bounded multi-window)
+# ZenoxOS Compositor Protocol v3 (multi-window + input routing)
 
-Status: implemented in M7.3.3 by `user/compositor.c` (`/COMPOSITOR.ELF`),
-`user/winclient.c` (`/WINCLIENT.ELF`) and `user/surftest.c`
-(`/SURFTEST.ELF`); definitions in `user/comp.h`. `docs/compositor-architecture.md`
+Status: implemented through M7.3.4 by `user/compositor.c`
+(`/COMPOSITOR.ELF`), `user/winclient.c` (`/WINCLIENT.ELF`) and
+`user/surftest.c` (`/SURFTEST.ELF`); definitions in `user/comp.h`. v3 adds
+`INPUT`, `FOCUS_GAINED` and `FOCUS_LOST`. `docs/compositor-architecture.md`
 describes the long-term architecture; this document describes what exists.
 
 ## Roles and ownership
@@ -50,6 +51,8 @@ to a newly created window.
 | `ACK` | client -> comp | `window` (a non-commit operation is done) |
 | `DESTROY` / `DESTROYED` | client/comp | `window` |
 | `EVENT` | comp -> client | `event` code (scenario driver) |
+| `INPUT` | comp -> client | routed input (see below) |
+| `FOCUS_GAINED` / `FOCUS_LOST` | comp -> client | `window` gained/lost keyboard focus |
 | `ERROR` | comp -> client | `error` |
 | `SHUTDOWN` | client -> comp | `window` |
 
@@ -70,6 +73,36 @@ The compositor keeps an ordered array of registered windows, front (top)
 first. `CREATE` inserts at the front, `RAISE` moves to the front, `LOWER` moves
 to the back, `DESTROY` removes the entry. Every change damages the affected
 window rectangle, forcing recomposition of that region.
+
+## Input routing and focus (v3)
+
+The compositor is the single consumer of the kernel input stream
+(`SYS_INPUT`, one 36-byte event per key/pointer action):
+
+- **Pointer movement** updates the tracked position and is sent as
+  `INPUT { event = POINTER_MOVE }` to the topmost visible window under the
+  pointer (`x, y` = window-local, `w, h` = global, `damage[0][0..1]` = dx/dy).
+- **Button press** hit-tests, remembers the pressed window (the matching
+  release goes there), focuses it (`FOCUS_LOST` to the old owner,
+  `FOCUS_GAINED` to the new one, raised to the front) and sends
+  `INPUT { event = BUTTON_DOWN }` with the button mask; the release sends
+  `BUTTON_UP`.
+- **Keyboard events** go only to the focused window as
+  `INPUT { event = KEY_DOWN/KEY_UP, buffer = key code }`. Key codes are the
+  kernel's translated characters (`ASCII`) or special codes (`KEY_*`); they are
+  not raw scan codes and there is no layout engine.
+- Coordinates are window-local for interaction and global for reference;
+  window rectangles are intersected with the screen, and hidden or destroyed
+  windows are never targets.
+- **Focus policy**: click to focus (raises); a hidden or destroyed focused
+  window loses focus and the topmost visible window becomes focused
+  (deterministic fallback); with no window left, keyboard events are dropped.
+- Events are queued in order on each client's pipe. A blocked client applies
+  backpressure to the compositor only through the bounded pipe buffer; no
+  unbounded buffering exists.
+- Clients cannot forge kernel input: `INPUT` and `FOCUS_*` originate only in
+  the compositor, and messages from clients carry their own window id, which
+  the compositor validates.
 
 ## Composition algorithm
 
@@ -132,6 +165,11 @@ rejected by the capacity limit, raise A, lower C, hide C, show + move C,
 destroy B, crash A, destroy D, destroy C.
 
 ## Current limitations
+
+- No pointer capture, drag-and-drop, hover leave events or cursor themes.
+- Key releases are reported by the client-side decoder only for mapped keys.
+- The demo advances phases with a reserved Up-arrow sync key.
+
 
 - Maximum four windows, one front buffer per window, opaque composition only.
 - No window decorations, focus, input routing, dragging or resizing.

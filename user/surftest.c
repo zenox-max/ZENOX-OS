@@ -28,22 +28,30 @@ static void put_gray(unsigned char *base, zx_u32 pitch, int x, int y, int w, int
     }
 }
 
-/* 0 = expected reply, -1 = failure (error message printed). */
+/* 0 = expected reply, -1 = failure. Asynchronous notifications (focus,
+ * input, scenario events) are skipped; errors and protocol mismatches are
+ * not. */
 static int expect_msg(int fd, zx_u32 type, comp_msg_t *m)
 {
-    if (comp_recv(fd, m) != 1) {
-        printf("surftest: connection lost\n");
-        return -1;
+    for (;;) {
+        if (comp_recv(fd, m) != 1) {
+            printf("surftest: connection lost\n");
+            return -1;
+        }
+        if (m->type == COMP_MSG_ERROR) {
+            printf("surftest: compositor error %ld\n", (long)m->error);
+            return -1;
+        }
+        if (m->type == COMP_MSG_FOCUS_GAINED || m->type == COMP_MSG_FOCUS_LOST ||
+            m->type == COMP_MSG_INPUT || m->type == COMP_MSG_EVENT) {
+            continue;
+        }
+        if (m->type != type) {
+            printf("surftest: unexpected message %u (wanted %u)\n", m->type, type);
+            return -1;
+        }
+        return 0;
     }
-    if (m->type == COMP_MSG_ERROR) {
-        printf("surftest: compositor error %ld\n", (long)m->error);
-        return -1;
-    }
-    if (m->type != type) {
-        printf("surftest: unexpected message %u (wanted %u)\n", m->type, type);
-        return -1;
-    }
-    return 0;
 }
 
 int main(int argc, char **argv, char **envp)

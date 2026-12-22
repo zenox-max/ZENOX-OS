@@ -311,6 +311,11 @@ static void send_release(window_t *w, int buffer)
     send_to_client(w->client, &m);
 }
 
+/* Focus state shared with the input routing below. */
+static zx_u32 g_focus_id;
+static void focus_set(window_t *w);
+static void focus_fallback(void);
+
 /* ---------------------------------------------------------------- */
 /* Operations                                                       */
 /* ---------------------------------------------------------------- */
@@ -372,6 +377,9 @@ static int handle_create(int client, const comp_msg_t *m)
     r.w = (zx_i32)w->w;
     r.h = (zx_i32)w->h;
     send_to_client(client, &r);
+    if (g_focus_id == 0) {
+        focus_set(w); /* first window takes focus */
+    }
     return 0;
 }
 
@@ -444,6 +452,10 @@ static int handle_visibility(window_t *w, bool visible)
         w->visible = visible;
         damage_window(w);
         (void)flush_damage();
+        if (!visible && g_focus_id == w->id) {
+            g_focus_id = 0; /* hidden windows cannot keep focus */
+            focus_fallback();
+        }
     }
     return 0;
 }
@@ -459,9 +471,14 @@ static int handle_destroy(window_t *w)
     comp_msg_init(&r, COMP_MSG_DESTROYED);
     r.window = w->id;
     send_to_client(w->client, &r);
+    const bool was_focused = g_focus_id == w->id;
     memset(w, 0, sizeof(*w));
     w->front = -1;
     (void)flush_damage();
+    if (was_focused) {
+        g_focus_id = 0;
+        focus_fallback();
+    }
     return 0;
 }
 
@@ -507,6 +524,7 @@ static void drop_client(int client)
     }
     window_t *w = window_of_client(client);
     if (w != NULL) {
+        const bool was_focused = g_focus_id == w->id;
         damage_window(w);
         order_remove(w->slot);
         if (w->shm_id != 0) {
@@ -515,6 +533,10 @@ static void drop_client(int client)
         memset(w, 0, sizeof(*w));
         w->front = -1;
         (void)flush_damage();
+        if (was_focused) {
+            g_focus_id = 0;
+            focus_fallback();
+        }
     }
     if (g_clients[client].rd > 2) {
         (void)zx_close(g_clients[client].rd);
@@ -525,6 +547,188 @@ static void drop_client(int client)
     memset(&g_clients[client], 0, sizeof(g_clients[client]));
 }
 
+/* ---------------------------------------------------------------- */
+/* Input routing and focus (M7.3.4)                                  */
+/* ---------------------------------------------------------------- */
+static int     g_ptr_x = 640;
+static int     g_ptr_y = 360;
+static int     g_press_slot = -1;
+static bool    g_sync_done;
+static bool    g_sync_mode;
+
+static window_t *window_by_id(zx_u32 id)
+{
+    if (id == 0) {
+        return NULL;
+    }
+    for (int i = 0; i < (int)COMP_MAX_WINDOWS; i++) {
+        if (g_windows[i].used && g_windows[i].id == id) {
+            return &g_windows[i];
+        }
+    }
+    return NULL;
+}
+
+/* Topmost visible window containing the point (front to back, clipped). */
+static window_t *hit_test(int x, int y)
+{
+    for (zx_u32 i = 0; i < g_order_count; i++) {
+        window_t *w = &g_windows[g_order[i]];
+        if (!w->used || !w->visible || w->front < 0) {
+            continue;
+        }
+        const int64_t right = (int64_t)w->x + (int64_t)w->w;
+        const int64_t bottom = (int64_t)w->y + (int64_t)w->h;
+        if ((int64_t)x >= w->x && (int64_t)y >= w->y && (int64_t)x < right && (int64_t)y < bottom) {
+            return w;
+        }
+    }
+    return NULL;
+}
+
+static void send_input(window_t *w, zx_u32 kind, zx_u32 code_or_buttons,
+                      int lx, int ly, int gx, int gy, int dx, int dy, zx_u64 ticks)
+{
+    comp_msg_t m;
+    comp_msg_init(&m, COMP_MSG_INPUT);
+    m.window = w->id;
+    m.event = kind;
+    m.buffer = code_or_buttons;
+    m.x = lx;
+    m.y = ly;
+    m.w = gx;
+    m.h = gy;
+    m.damage[0][0] = dx;
+    m.damage[0][1] = dy;
+    m.error = (zx_i64)ticks;
+    send_to_client(w->client, &m);
+}
+
+static void send_focus(window_t *w, bool gained)
+{
+    comp_msg_t m;
+    comp_msg_init(&m, gained ? COMP_MSG_FOCUS_GAINED : COMP_MSG_FOCUS_LOST);
+    m.window = w->id;
+    send_to_client(w->client, &m);
+}
+
+/* Focuses a registered window (or clears focus with NULL) and raises it. */
+static void focus_set(window_t *w)
+{
+    const zx_u32 new_id = w ? w->id : 0;
+    diag("focus ");
+    diag_num((long)new_id);
+    diag("\n");
+    window_t *old = window_by_id(g_focus_id);
+    if (w != NULL) {
+        order_add_front(w->slot);
+        damage_window(w);
+        (void)flush_damage();
+    }
+    if (old == w) {
+        return; /* raised above, but the focus did not change */
+    }
+    if (old != NULL) {
+        send_focus(old, false);
+    }
+    g_focus_id = new_id;
+    if (w != NULL) {
+        send_focus(w, true);
+    }
+}
+
+/* Topmost visible window becomes focused; clears focus when none is left. */
+static void focus_fallback(void)
+{
+    for (zx_u32 i = 0; i < g_order_count; i++) {
+        window_t *w = &g_windows[g_order[i]];
+        if (w->used && w->visible && w->front >= 0) {
+            focus_set(w);
+            return;
+        }
+    }
+    focus_set(NULL);
+}
+
+static void route_event(const zx_input_event_t *ev)
+{
+    diag("ev ");
+    diag_num(ev->type);
+    diag(" ");
+    diag_num(ev->code);
+    diag(" ");
+    diag_num(ev->value);
+    diag(" @");
+    diag_num(ev->x);
+    diag(",");
+    diag_num(ev->y);
+    diag("\n");
+    if (ev->type == ZX_INPUT_KEY) {
+        /* The Up arrow is reserved as the demo phase-advance key (the console
+         * line editor only does history navigation with it). */
+        if (g_sync_mode && ev->value != 0 && ev->code == 0x100u) {
+            g_sync_done = true;
+            return;
+        }
+        window_t *w = window_by_id(g_focus_id);
+        if (w != NULL) {
+            send_input(w, ev->value ? COMP_INPUT_KEY_DOWN : COMP_INPUT_KEY_UP,
+                       (zx_u32)ev->code, 0, 0, 0, 0, 0, 0, ev->ticks);
+        }
+        return;
+    }
+    if (ev->type == ZX_INPUT_POINTER) {
+        g_ptr_x = ev->x;
+        g_ptr_y = ev->y;
+        window_t *w = g_press_slot >= 0 ? &g_windows[g_press_slot] : hit_test(ev->x, ev->y);
+        diag("ptr ");
+        diag_num(ev->x);
+        diag(",");
+        diag_num(ev->y);
+        diag(" -> slot ");
+        diag_num(w != NULL ? (long)w->slot : -1);
+        diag("\n");
+        if (w != NULL && w->used) {
+            send_input(w, COMP_INPUT_POINTER_MOVE, ev->buttons,
+                       ev->x - w->x, ev->y - w->y, ev->x, ev->y, ev->dx, ev->dy, ev->ticks);
+        }
+        return;
+    }
+    if (ev->type == ZX_INPUT_BUTTON) {
+        window_t *w = NULL;
+        if (ev->value) {
+            w = hit_test(g_ptr_x, g_ptr_y);
+            if (w != NULL) {
+                g_press_slot = w->slot;
+                focus_set(w); /* click to focus (raises) */
+            }
+        } else {
+            w = g_press_slot >= 0 ? &g_windows[g_press_slot] : NULL;
+            g_press_slot = -1;
+        }
+        if (w != NULL && w->used) {
+            send_input(w, ev->value ? COMP_INPUT_BUTTON_DOWN : COMP_INPUT_BUTTON_UP,
+                       ev->code, g_ptr_x - w->x, g_ptr_y - w->y, g_ptr_x, g_ptr_y,
+                       0, 0, ev->ticks);
+        }
+        return;
+    }
+    /* Unknown event types are ignored. */
+}
+
+static void pump_input(void)
+{
+    zx_input_event_t evs[8];
+    for (;;) {
+        const long n = zx_input_read(evs, 8);
+        if (n <= 0) {
+            return;
+        }
+        for (long i = 0; i < n; i++) {
+            route_event(&evs[i]);
+        }
+    }
+}
 /* ---------------------------------------------------------------- */
 /* Startup / teardown                                               */
 /* ---------------------------------------------------------------- */
@@ -558,6 +762,7 @@ static int setup_composition_buffer(void)
 
 static void release_all(void)
 {
+    g_focus_id = 0; /* no focus fallback while tearing down */
     for (int i = 0; i < (int)(DEMO_MAX_CLIENTS + 1); i++) {
         if (g_clients[i].used) {
             drop_client(i);
@@ -630,37 +835,36 @@ static const phase_t g_phases[] = {
     { "C lower",     2, COMP_EV_LOWER,     COMP_MSG_ACK, 0, 0 },
     { "C hide",      2, COMP_EV_HIDE,      COMP_MSG_ACK, 0, 0 },
     { "C show move", 2, COMP_EV_SHOW_MOVE, COMP_MSG_COMMIT, 700, 400 },
-    { "B destroy",   1, COMP_EV_DESTROY,   COMP_MSG_DESTROYED, 0, 0 },
-    { "A crash",     0, COMP_EV_CRASH,     0, 0, 0 },
-    { "D destroy",   3, COMP_EV_DESTROY,   COMP_MSG_DESTROYED, 0, 0 },
-    { "C destroy",   2, COMP_EV_DESTROY,   COMP_MSG_DESTROYED, 0, 0 },
+    { "hover A",      0, 0, 0xFFFFFFFEu, 0, 0 },
+    { "hover overlap",1, 0, 0xFFFFFFFEu, 0, 0 },
+    { "click A",      0, 0, 0xFFFFFFFEu, 0, 0 },
+    { "click B",      1, 0, 0xFFFFFFFEu, 0, 0 },
+    { "key to B",     1, 0, 0xFFFFFFFEu, 0, 0 },
+    { "outside",      0, 0, 0xFFFFFFFEu, 0, 0 },
+    { "hide focused", 1, COMP_EV_HIDE,     COMP_MSG_ACK, 0, 0 },
+    { "click C",      2, 0, 0xFFFFFFFEu, 0, 0 },
+    { "C destroy",    2, COMP_EV_DESTROY,  COMP_MSG_DESTROYED, 0, 0 },
+    { "B destroy",    1, COMP_EV_DESTROY,  COMP_MSG_DESTROYED, 0, 0 },
+    { "A crash",      0, COMP_EV_CRASH,    0, 0, 0 },
+    { "D destroy",    3, COMP_EV_DESTROY,  COMP_MSG_DESTROYED, 0, 0 },
 };
 
-/* Waits for a "go" line from the console. Other lines are skipped so stray
- * input can never desynchronize the scenario. */
+/* Waits for the reserved "go<enter>" key sequence while routing every other
+ * input event. Yields between polls: SYS_INPUT is non-blocking by design. */
 static void wait_go(void)
 {
-    char line[16];
-    for (int attempt = 0; attempt < 64; attempt++) {
-        int n = 0;
-        for (;;) {
-            char c;
-            const long r = zx_read(0, &c, 1);
-            if (r <= 0) {
-                return;
-            }
-            if (c == '\n') {
-                break;
-            }
-            if (n < (int)sizeof(line) - 1) {
-                line[n++] = c;
-            }
-        }
-        line[n] = 0;
-        if (strcmp(line, "go") == 0) {
-            return;
+    g_sync_mode = true;
+    g_sync_done = false;
+    uint64_t spins = 0;
+    while (!g_sync_done) {
+        pump_input();
+        zx_yield();
+        if (++spins > 2000000u) {
+            diag("compositor: sync timeout\n");
+            break;
         }
     }
+    g_sync_mode = false;
 }
 
 /* Spawns one client with its own pipe pair and performs the handshake. */
@@ -730,13 +934,17 @@ static int run_demo(const char *path, int client_count)
         const phase_t *ph = &g_phases[i];
         const int ci = ph->client;
         comp_msg_t m;
-        comp_msg_init(&m, COMP_MSG_EVENT);
-        m.event = ph->event;
-        m.x = ph->move_x;
-        m.y = ph->move_y;
-        send_to_client(ci, &m);
+        if (ph->event != 0) {
+            comp_msg_init(&m, COMP_MSG_EVENT);
+            m.event = ph->event;
+            m.x = ph->move_x;
+            m.y = ph->move_y;
+            send_to_client(ci, &m);
+        }
 
-        if (ph->expect == 0) {
+        if (ph->expect == 0xFFFFFFFEu) {
+            /* input phase: injections happen from the harness while we pump */
+        } else if (ph->expect == 0) {
             /* crash phase: the client exits, we see EOF and must unregister it */
             if (comp_recv(g_clients[ci].rd, &m) == 1) {
                 (void)process_message(ci, &m);
@@ -765,6 +973,18 @@ static int run_demo(const char *path, int client_count)
                 }
             }
         }
+        diag("compositor: state ptr ");
+        diag_num(g_ptr_x);
+        diag(",");
+        diag_num(g_ptr_y);
+        diag(" focus ");
+        diag_num((long)g_focus_id);
+        diag(" order");
+        for (zx_u32 k = 0; k < g_order_count; k++) {
+            diag(" ");
+            diag_num((long)g_order[k]);
+        }
+        diag("\n");
         diag("compositor: phase ");
         diag_num((long)i);
         diag(" ");

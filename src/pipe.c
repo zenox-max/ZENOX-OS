@@ -120,7 +120,7 @@ uint32_t pipe_write_refs(pipe_t *p)
     return p ? p->write_refs : 0;
 }
 
-int pipe_read(pipe_t *p, void *buf, size_t len, uint64_t *done)
+int pipe_read(pipe_t *p, void *buf, size_t len, uint64_t *done, bool nonblock)
 {
     *done = 0;
     if (p == NULL || buf == NULL) {
@@ -131,6 +131,10 @@ int pipe_read(pipe_t *p, void *buf, size_t len, uint64_t *done)
     }
     uint8_t *out = (uint8_t *)buf;
     const uint64_t flags = irq_save();
+    if (nonblock && p->count == 0 && p->write_refs != 0) {
+        irq_restore(flags);
+        return PIPE_EAGAIN; /* would block */
+    }
     while (p->count == 0) {
         if (p->write_refs == 0) {
             irq_restore(flags);

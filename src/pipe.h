@@ -21,6 +21,7 @@ extern "C" {
 #define PIPE_OK     0
 #define PIPE_EPIPE (-1) /* no reader left */
 #define PIPE_EIO   (-2)
+#define PIPE_EAGAIN (-3) /* non-blocking read on an empty pipe */
 
 typedef struct pipe pipe_t;
 
@@ -35,7 +36,7 @@ void    pipe_close_write(pipe_t *p);
 /* Copies up to len bytes. Blocks while empty (read) or full (write) using the
  * scheduler wait queues; no busy waiting. A read returns with *done == 0 at
  * EOF (all writers closed). A write with no readers returns PIPE_EPIPE. */
-int     pipe_read(pipe_t *p, void *buf, size_t len, uint64_t *done);
+int     pipe_read(pipe_t *p, void *buf, size_t len, uint64_t *done, bool nonblock);
 int     pipe_write(pipe_t *p, const void *buf, size_t len, uint64_t *done);
 
 /* Releases a pipe that has no descriptor references (failure paths). */

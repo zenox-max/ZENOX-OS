@@ -697,6 +697,30 @@ Findings and the proposed architecture are in `docs/compositor-architecture.md`.
   28,032 bytes; no new static kernel memory; event message 136 bytes; kernel
   input ring 64 events; per-client pipe 4 KiB.
 
+## M7.3.5 summary
+
+- **First native desktop** (`/DESKTOP.ELF`, ring 3): full-screen compositor
+  surface at the back of the stack drawing a deep-black technical background
+  (`#050505`, grid, dark-red edge), a compact panel (exact `ZENOX OS` wordmark,
+  APPS launcher, uptime from real ticks, EXIT) and a launcher listing the
+  installed window-capable applications; it asks the compositor to spawn apps
+  and never touches the framebuffer.
+- **Compositor desktop mode** (`--desktop`): the shell is client 0 at the back;
+  the compositor owns the window registry, decorations (focused/unfocused title
+  bar, dark-red close box), close-button handling, and a non-blocking
+  multi-client event loop.
+- **Kernel change (one, justified)**: `SYS_READ` accepts a `ZX_READ_NONBLOCK`
+  flag for pipes (returns `EAGAIN` when empty) - a responsive desktop must
+  multiplex several client pipes and input, which the blocking-only API made
+  impossible. Backward compatible (the flag argument was previously ignored).
+- **User-space text**: the kernel's font data is linked into the user runtime
+  (`zxtext`) so there is still exactly one font implementation; apps gained
+  `zx_text_draw`/`zx_surface_fill`/`zx_color_pack`.
+- **Startup**: the desktop is launched from the user shell (`DESKTOP.ELF`), a
+  controlled manual path; automatic session startup would need init/session
+  management redesign (documented finding). Recovery: quitting the desktop
+  returns to the shell; a compositor failure ends the session without a panic.
+- **Screenshots**: ten runtime captures in `artifacts/M7.3.5/screenshots/`.
 ## Build status
 
 - `.\build.ps1` - **passing**. Produces

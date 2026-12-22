@@ -40,12 +40,17 @@ long zx_write(int fd, const void *buf, zx_u64 len)
     return zx_syscall(ZX_SYS_WRITE, fd, (long)(zx_u64)buf, (long)len, 0, 0, 0);
 }
 
-long zx_read(int fd, void *buf, zx_u64 len)
+long zx_read_flags(int fd, void *buf, zx_u64 len, zx_u32 flags)
 {
     if (fd < 0 || buf == 0) {
         return -ZX_EINVAL;
     }
-    return zx_syscall(ZX_SYS_READ, fd, (long)(zx_u64)buf, (long)len, 0, 0, 0);
+    return zx_syscall(ZX_SYS_READ, fd, (long)(zx_u64)buf, (long)len, (long)flags, 0, 0);
+}
+
+long zx_read(int fd, void *buf, zx_u64 len)
+{
+    return zx_read_flags(fd, buf, len, 0);
 }
 
 long zx_open(const char *path, zx_u32 flags)

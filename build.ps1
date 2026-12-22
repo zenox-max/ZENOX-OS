@@ -105,7 +105,7 @@ $UserRtDir = Join-Path $UserDir 'runtime'
 $UserRtOut = Join-Path $UserOut 'rt'
 New-Item -ItemType Directory -Force -Path $UserRtOut | Out-Null
 $RuntimeObjs = @()
-foreach ($rt in 'crt', 'syscall', 'string', 'malloc', 'stdlib', 'printf') {
+foreach ($rt in 'crt', 'syscall', 'string', 'malloc', 'stdlib', 'printf', 'zxtext') {
     $rtObj = Join-Path $UserRtOut ($rt + '.o')
     & $Clang --target=x86_64-unknown-elf -ffreestanding -fno-stack-protector -mno-red-zone `
         -mcmodel=large -O2 -nostdlib -Wall -Wextra -Werror @UserInc `
@@ -113,7 +113,13 @@ foreach ($rt in 'crt', 'syscall', 'string', 'malloc', 'stdlib', 'printf') {
     if ($LASTEXITCODE -ne 0) { throw "User runtime compile failed: $rt" }
     $RuntimeObjs += $rtObj
 }
-foreach ($prog in 'hello', 'init', 'args', 'libtest', 'shell', 'cat', 'inptest', 'shmtest', 'compositor', 'surftest', 'winclient') {
+# The kernel's font data is the single font implementation; user space links it.
+$fontObj = Join-Path $UserRtOut 'font8x16.o'
+& $Clang --target=x86_64-unknown-elf -ffreestanding -O2 -nostdlib -Wall -Wextra -Werror `
+    -c (Join-Path $Root 'src/font8x16.c') -o $fontObj
+if ($LASTEXITCODE -ne 0) { throw 'User font compile failed' }
+$RuntimeObjs += $fontObj
+foreach ($prog in 'hello', 'init', 'args', 'libtest', 'shell', 'cat', 'inptest', 'shmtest', 'compositor', 'surftest', 'winclient', 'desktop') {
     $UserObj = Join-Path $UserOut ($prog + '.o')
     $UserElf = Join-Path $UserOut ($prog + '.elf')
     & $Clang --target=x86_64-unknown-elf -ffreestanding -fno-stack-protector -mno-red-zone `

@@ -596,6 +596,120 @@ def main():
             finally:
                 compmon.close()
 
+            # ---- native desktop session ----
+            desk_dir = os.path.join(ROOT, "artifacts", "M7.3.5", "screenshots")
+            os.makedirs(desk_dir, exist_ok=True)
+            deskmon = QemuMonitor(args.monitor_port)
+            desk_ptr = [0, 0]
+
+            def desk_move(dx, dy):
+                while dx != 0 or dy != 0:
+                    sx = max(-24, min(24, dx))
+                    sy = max(-24, min(24, dy))
+                    deskmon.command("mouse_move %d %d" % (sx, sy))
+                    time.sleep(0.03)
+                    dx -= sx
+                    dy -= sy
+                    desk_ptr[0] = min(max(desk_ptr[0] + sx, 0), 1280 - 8)
+                    desk_ptr[1] = min(max(desk_ptr[1] + sy, 0), 720 - 12)
+
+            def desk_click(x, y, expect=True, tries=8):
+                """Clicks at (x, y). When `expect` is set the desktop must report
+                the click; its coordinates re-synchronize the pointer tracker.
+                Returns True when the target was reached (or was not checkable)."""
+                for _ in range(tries):
+                    desk_move(x - desk_ptr[0], y - desk_ptr[1])
+                    mark2 = ser.mark()
+                    deskmon.command("mouse_button 1")
+                    time.sleep(0.12)
+                    deskmon.command("mouse_button 0")
+                    if not expect:
+                        time.sleep(0.2)
+                        return True
+                    try:
+                        ser.wait_for("desktop: click", mark=mark2, timeout=10)
+                    except TimeoutError:
+                        return False
+                    m2 = re.search(r"desktop: click (\d+),(\d+)", ser.since(mark2))
+                    if not m2:
+                        return False
+                    desk_ptr[0], desk_ptr[1] = int(m2.group(1)), int(m2.group(2))
+                    if abs(desk_ptr[0] - x) <= 6 and abs(desk_ptr[1] - y) <= 6:
+                        return True
+                return False
+
+            def desk_shot(name):
+                tmp = os.path.join(BUILD, "desk.ppm")
+                dest = os.path.join(desk_dir, name)
+                deskmon.command("screendump " + tmp.replace("\\", "/"))
+                if not os.path.isfile(tmp):
+                    return False
+                width, height, _rgb = parse_ppm(tmp)
+                ppm_to_png(tmp, dest)
+                return width == 1280 and height == 720 and os.path.getsize(dest) > 0
+
+            mark = ser.mark()
+            ser.send(b"DESKTOP.ELF\n")
+            try:
+                ser.wait_for("desktop: session started", mark=mark, timeout=120)
+                session_ok = True
+            except TimeoutError:
+                session_ok = False
+            check("desktop session starts", session_ok)
+
+            if session_ok:
+                time.sleep(1.0)
+                for _ in range(40):
+                    desk_move(-24, -24)  # deterministic pointer origin
+                results = []
+                results.append(("01-desktop-initial.png", desk_shot("01-desktop-initial.png")))
+
+                ok = desk_click(160, 17)  # APPS
+                time.sleep(0.4)
+                results.append(("02-launcher-open.png", ok and desk_shot("02-launcher-open.png")))
+                desk_move(152 - desk_ptr[0], 86 - desk_ptr[1])  # hover the app entry
+                time.sleep(0.4)
+                results.append(("03-launcher-applications.png", desk_shot("03-launcher-applications.png")))
+
+                ok = desk_click(152, 86)  # launch the app
+                time.sleep(0.8)
+                results.append(("07-application-launch.png", ok and desk_shot("07-application-launch.png")))
+
+                ok = desk_click(400, 320, expect=False)  # focus the app window
+                time.sleep(0.4)
+                results.append(("04-window-focused.png", ok and desk_shot("04-window-focused.png")))
+
+                ok = desk_click(900, 600)  # click the desktop: unfocus
+                time.sleep(0.4)
+                results.append(("05-window-unfocused.png", ok and desk_shot("05-window-unfocused.png")))
+
+                ok = desk_click(160, 17) and desk_click(152, 86)  # second window
+                time.sleep(0.8)
+                results.append(("06-window-decorations.png", ok and desk_shot("06-window-decorations.png")))
+
+                ok = desk_click(540, 240, expect=False)  # close the first window
+                time.sleep(0.6)
+                results.append(("08-window-close.png", ok and desk_shot("08-window-close.png")))
+                results.append(("09-desktop-recovered.png", desk_shot("09-desktop-recovered.png")))
+
+                desk_click(590, 290, expect=False)  # close the second window
+                time.sleep(0.6)
+                results.append(("10-final-desktop.png", desk_shot("10-final-desktop.png")))
+
+                for name, ok in results:
+                    check("screenshot " + name, ok)
+
+                mark = ser.mark()
+                deskmon.command("sendkey q")  # keyboard quit path
+                try:
+                    ser.wait_for("desktop: session ended", mark=mark, timeout=60)
+                    check("desktop session ended cleanly", True)
+                except TimeoutError:
+                    check("desktop session ended cleanly", False, "no end marker")
+                ser.send(b"clear\n")
+                time.sleep(0.5)
+            deskmon.close()
+
             # ---- pointer + input integration through the QEMU monitor ----
             inmon = QemuMonitor(args.monitor_port)
             try:

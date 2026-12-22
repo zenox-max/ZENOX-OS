@@ -26,7 +26,9 @@ extern "C" {
 
 #define ZX_SYSCALL_ABI_VERSION 1u
 
+#define ZX_EAGAIN   11
 #define ZX_EPERM     1
+#define ZX_READ_NONBLOCK 1u /* SYS_READ flag: return EAGAIN instead of blocking */
 #define ZX_ENOENT    2
 #define ZX_EIO       5
 #define ZX_EBADF     9

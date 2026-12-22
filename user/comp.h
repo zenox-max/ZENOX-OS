@@ -13,7 +13,7 @@
  */
 #include "zxlib.h"
 
-#define COMP_PROTO_VERSION 3u
+#define COMP_PROTO_VERSION 4u
 #define COMP_MAX_DAMAGE    4u
 #define COMP_MAX_DIM       2048u
 #define COMP_BUFFERS       2u
@@ -43,7 +43,9 @@ enum {
     COMP_MSG_EVENT = 17,  /* compositor -> client: event code (test scenario) */
     COMP_MSG_INPUT = 18,  /* compositor -> client: routed input event */
     COMP_MSG_FOCUS_GAINED = 19,
-    COMP_MSG_FOCUS_LOST = 20
+    COMP_MSG_FOCUS_LOST = 20,
+    COMP_MSG_SPAWN = 21,     /* desktop -> compositor: launch text[] */
+    COMP_MSG_SET_TITLE = 22  /* client -> compositor: window title in text[] */
 };
 
 /* COMP_MSG_INPUT kinds (m.event). Fields: buffer = button mask or key code,
@@ -76,7 +78,8 @@ enum {
     COMP_EV_HIDE = 4,
     COMP_EV_SHOW_MOVE = 5,
     COMP_EV_DESTROY = 6,
-    COMP_EV_CRASH = 7
+    COMP_EV_CRASH = 7,
+    COMP_EV_CLOSE = 8 /* compositor asks the client to exit */
 };
 
 typedef struct {
@@ -85,7 +88,7 @@ typedef struct {
     zx_u32 size;
     zx_u32 window;     /* generation-tagged window id */
     zx_u32 buffer;
-    zx_u32 event;      /* EVENT code; 0 otherwise */
+    zx_u32 event;      /* EVENT/INPUT code; 0 otherwise */
     zx_u64 shm_handle;
     zx_i32 x;
     zx_i32 y;
@@ -96,9 +99,10 @@ typedef struct {
     zx_u32 damage_count;
     zx_i32 damage[COMP_MAX_DAMAGE][4];
     zx_i64 error;
+    char  text[64];    /* executable path (SPAWN), window title (SET_TITLE) */
 } comp_msg_t;
 
-_Static_assert(sizeof(comp_msg_t) == 136, "compositor message ABI");
+_Static_assert(sizeof(comp_msg_t) == 200, "compositor message ABI");
 
 /* Returns 1 on success, 0 on EOF, -1 on error. */
 static inline int comp_read_full(int fd, void *buf, zx_u64 len)

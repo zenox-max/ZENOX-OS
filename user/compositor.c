@@ -17,6 +17,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include "comp.h"
+#include "zxtext.h"
 
 #define COMP_DAMAGE_MAX 8
 #define DEMO_MAX_CLIENTS (COMP_MAX_WINDOWS + 2)
@@ -39,6 +40,8 @@ typedef struct {
     zx_u64 size;
     int    front;
     bool   visible;
+    bool   decorated;
+    char   title[16];
 } window_t;
 
 typedef struct {
@@ -47,6 +50,14 @@ typedef struct {
     int  wr;
     int  pid;
 } client_t;
+
+/* Desktop mode state (implemented further below). */
+static bool g_desktop_mode;
+static void draw_decoration(const window_t *win, int rx, int ry, int rw, int rh);
+static bool point_in_close_box(const window_t *w, int x, int y);
+static void close_window(window_t *w);
+static int handle_set_title(window_t *w, const comp_msg_t *m);
+static int handle_spawn(window_t *w, const comp_msg_t *m);
 
 static window_t g_windows[COMP_MAX_WINDOWS];
 static zx_u32   g_order[COMP_MAX_WINDOWS]; /* slots, front (top) first */
@@ -241,6 +252,7 @@ static void compose_rect(int rx, int ry, int rw, int rh)
                    src + (zx_u64)(y - win->y) * win->pitch + (zx_u64)(x0 - win->x) * 4u,
                    (zx_u64)(x1 - x0) * 4u);
         }
+        draw_decoration(win, rx, ry, rw, rh);
     }
 }
 
@@ -280,7 +292,8 @@ static int flush_damage(void)
 
 static void damage_window(const window_t *w)
 {
-    damage_add(w->x, w->y, (int)w->w, (int)w->h);
+    damage_add(w->x, w->y - (w->decorated ? 20 : 0), (int)w->w,
+               (int)w->h + (w->decorated ? 20 : 0));
 }
 
 /* ---------------------------------------------------------------- */
@@ -348,6 +361,18 @@ static int handle_create(int client, const comp_msg_t *m)
     }
     w->shm_id = m->shm_handle;
     w->base = sr.address;
+    w->decorated = !(g_desktop_mode && client == 0);
+    {
+        size_t n = 0;
+        while (n < sizeof(w->title) - 1 && n < sizeof(m->text) && m->text[n] != 0) {
+            w->title[n] = m->text[n];
+            n++;
+        }
+        w->title[n] = 0;
+        if (w->title[0] == 0) {
+            strcpy(w->title, w->decorated ? "APP" : "ZENOX OS");
+        }
+    }
     w->size = sr.size;
     w->w = (zx_u32)m->w;
     w->h = (zx_u32)m->h;
@@ -365,6 +390,11 @@ static int handle_create(int client, const comp_msg_t *m)
     if (w->x < 0) w->x = 0;
     if (w->y < 0) w->y = 0;
     order_add_front(w->slot);
+    if (g_desktop_mode && client == 0) {
+        w->x = 0; /* desktop fills the screen at the back */
+        w->y = 0;
+        order_add_back(w->slot);
+    }
 
     damage_window(w);
     (void)flush_damage();
@@ -509,6 +539,8 @@ static int process_message(int client, comp_msg_t *m)
     case COMP_MSG_SHOW:     return handle_visibility(w, true);
     case COMP_MSG_HIDE:     return handle_visibility(w, false);
     case COMP_MSG_ACK:      return 0;
+    case COMP_MSG_SET_TITLE: return handle_set_title(w, m);
+    case COMP_MSG_SPAWN:    return handle_spawn(w, m);
     case COMP_MSG_DESTROY:  return handle_destroy(w);
     case COMP_MSG_SHUTDOWN: return -1;
     default:
@@ -579,7 +611,8 @@ static window_t *hit_test(int x, int y)
         }
         const int64_t right = (int64_t)w->x + (int64_t)w->w;
         const int64_t bottom = (int64_t)w->y + (int64_t)w->h;
-        if ((int64_t)x >= w->x && (int64_t)y >= w->y && (int64_t)x < right && (int64_t)y < bottom) {
+        const int64_t top = (int64_t)w->y - (w->decorated ? 20 : 0);
+        if ((int64_t)x >= w->x && (int64_t)y >= top && (int64_t)x < right && (int64_t)y < bottom) {
             return w;
         }
     }
@@ -697,6 +730,13 @@ static void route_event(const zx_input_event_t *ev)
     if (ev->type == ZX_INPUT_BUTTON) {
         window_t *w = NULL;
         if (ev->value) {
+            for (zx_u32 i = 0; i < g_order_count; i++) {
+                window_t *cand = &g_windows[g_order[i]];
+                if (cand->used && cand->visible && point_in_close_box(cand, g_ptr_x, g_ptr_y)) {
+                    close_window(cand);
+                    return;
+                }
+            }
             w = hit_test(g_ptr_x, g_ptr_y);
             if (w != NULL) {
                 g_press_slot = w->slot;
@@ -996,6 +1036,209 @@ static int run_demo(const char *path, int client_count)
     return 0;
 }
 
+/* ---------------------------------------------------------------- */
+/* Desktop mode: shell client + decorated application windows        */
+/* ---------------------------------------------------------------- */
+#define TITLE_H 20
+
+static int window_top(const window_t *w)
+{
+    return w->y - (w->decorated ? TITLE_H : 0);
+}
+
+static void damage_window_full(const window_t *w)
+{
+    damage_add(w->x, window_top(w), (int)w->w, (int)w->h + (w->decorated ? TITLE_H : 0));
+}
+
+static bool point_in_close_box(const window_t *w, int x, int y)
+{
+    if (!w->decorated) {
+        return false;
+    }
+    const int cx = w->x + (int)w->w - 16;
+    const int cy = w->y - TITLE_H + 4;
+    return x >= cx && x < cx + 12 && y >= cy && y < cy + 12;
+}
+
+static void close_window(window_t *w)
+{
+    comp_msg_t m;
+    comp_msg_init(&m, COMP_MSG_EVENT);
+    m.event = COMP_EV_CLOSE;
+    m.window = w->id;
+    send_to_client(w->client, &m);
+    (void)handle_destroy(w);
+}
+
+/* Draws the title bar of one decorated window, clipped to the damage rect. */
+static void draw_decoration(const window_t *win, int rx, int ry, int rw, int rh)
+{
+    if (!win->decorated) {
+        return;
+    }
+    const int bx = win->x;
+    const int by = win->y - TITLE_H;
+    const int bw = (int)win->w;
+    const int bh = TITLE_H;
+    const int x0 = bx > rx ? bx : rx;
+    const int y0 = by > ry ? by : ry;
+    const int x1 = (bx + bw) < (rx + rw) ? (bx + bw) : (rx + rw);
+    const int y1 = (by + bh) < (ry + rh) ? (by + bh) : (ry + rh);
+    if (x0 >= x1 || y0 >= y1) {
+        return;
+    }
+    const bool focused = g_focus_id == win->id;
+    const zx_u32 bg = focused ? 0x181818u : 0x101010u;
+    const zx_u32 fg = focused ? 0xF2F2F2u : 0x888888u;
+    const zx_u32 accent = focused ? 0x8B111Bu : 0x303030u;
+    const zx_u32 pbg = zx_color_pack(&g_display, bg);
+    const zx_u32 pfg = zx_color_pack(&g_display, fg);
+    const zx_u32 pac = zx_color_pack(&g_display, accent);
+
+    for (int y = y0; y < y1; y++) {
+        for (int x = x0; x < x1; x++) {
+            memcpy(g_comp + (zx_u64)y * g_screen_pitch + (zx_u64)x * 4u, &pbg, 4);
+        }
+    }
+    /* Title text, only whole glyph cells fully inside the damage rect. */
+    const int ty = by + 2;
+    if (ty >= y0 && ty + 16 <= y1) {
+        const char *title = win->title;
+        int tx = bx + 6;
+        for (const char *s = title; *s != 0 && tx + 8 <= bx + bw - 24; s++) {
+            if (tx >= x0 && tx + 8 <= x1) {
+                (void)zx_text_draw(g_comp, g_screen_pitch, tx, ty, pfg, pbg, (char[2]){ *s, 0 });
+            }
+            tx += 8;
+        }
+    }
+    /* Close box: a small filled square (dark red when focused). */
+    const int cx = bx + bw - 16;
+    const int cy = by + 4;
+    for (int y = cy; y < cy + 12; y++) {
+        if (y < y0 || y >= y1) {
+            continue;
+        }
+        for (int x = cx; x < cx + 12; x++) {
+            if (x < x0 || x >= x1) {
+                continue;
+            }
+            memcpy(g_comp + (zx_u64)y * g_screen_pitch + (zx_u64)x * 4u, &pac, 4);
+        }
+    }
+}
+
+static int handle_set_title(window_t *w, const comp_msg_t *m)
+{
+    size_t n = 0;
+    while (n < sizeof(w->title) - 1 && n < sizeof(m->text) && m->text[n] != 0) {
+        w->title[n] = m->text[n];
+        n++;
+    }
+    w->title[n] = 0;
+    damage_window_full(w);
+    (void)flush_damage();
+    return 0;
+}
+
+static int handle_spawn(window_t *w, const comp_msg_t *m)
+{
+    if (!g_desktop_mode || w->client != 0) {
+        send_error(w->client, w, COMP_ERR_STATE); /* only the desktop may launch apps */
+        return 0;
+    }
+    char path[64];
+    size_t n = 0;
+    while (n < sizeof(path) - 1 && n < sizeof(m->text) && m->text[n] != 0) {
+        path[n] = m->text[n];
+        n++;
+    }
+    path[n] = 0;
+    if (path[0] != '/') {
+        send_error(w->client, w, COMP_ERR_INVALID);
+        return 0;
+    }
+    int ci = -1;
+    for (int i = 1; i < (int)DEMO_MAX_CLIENTS; i++) {
+        if (!g_clients[i].used) {
+            ci = i;
+            break;
+        }
+    }
+    if (ci < 0) {
+        send_error(w->client, w, COMP_ERR_LIMIT);
+        return 0;
+    }
+    if (spawn_demo_client(path, ci) != 0) {
+        send_error(w->client, w, COMP_ERR_INVALID);
+        return 0;
+    }
+    diag("compositor: launched ");
+    diag(path);
+    diag("\n");
+    return 0;
+}
+
+static int run_desktop(void)
+{
+    g_desktop_mode = true;
+    /* The desktop shell on stdin/stdout is client 0 (it spawned us). */
+    g_clients[0].used = true;
+    g_clients[0].rd = 0;
+    g_clients[0].wr = 1;
+    g_clients[0].pid = (int)zx_getpid();
+    comp_msg_t hello;
+    if (comp_recv(0, &hello) != 1 || hello.type != COMP_MSG_HELLO ||
+        hello.version != COMP_PROTO_VERSION) {
+        send_error(0, NULL, COMP_ERR_VERSION);
+        return 0;
+    }
+    comp_msg_t welcome;
+    comp_msg_init(&welcome, COMP_MSG_WELCOME);
+    welcome.x = (zx_i32)g_display.width;
+    welcome.y = (zx_i32)g_display.height;
+    welcome.w = (zx_i32)g_display.pitch;
+    welcome.format = g_display.format;
+    send_to_client(0, &welcome);
+    diag("compositor: desktop session started\n");
+    for (;;) {
+        pump_input();
+        bool progress = false;
+        for (int i = 0; i <= (int)DEMO_MAX_CLIENTS; i++) {
+            if (!g_clients[i].used) {
+                continue;
+            }
+            for (int k = 0; k < 8; k++) {
+                comp_msg_t m;
+                const long r = zx_read_flags(g_clients[i].rd, &m, sizeof(m), ZX_READ_NONBLOCK);
+                if (r == -ZX_EAGAIN) {
+                    break; /* nothing queued for this client */
+                }
+                if (r == 0) {
+                    const bool was_shell = i == 0;
+                    drop_client(i); /* EOF: the client exited */
+                    if (was_shell) {
+                        return 0; /* the desktop is gone: end the session */
+                    }
+                    break;
+                }
+                if (r != (long)sizeof(m)) {
+                    drop_client(i); /* protocol stream broken */
+                    break;
+                }
+                progress = true;
+                if (process_message(i, &m) < 0) {
+                    return 0;
+                }
+            }
+        }
+        if (!progress) {
+            zx_sleep(1); /* idle: let other processes run without busy-waiting */
+        }
+    }
+}
+
 int main(int argc, char **argv, char **envp)
 {
     (void)envp;
@@ -1017,7 +1260,9 @@ int main(int argc, char **argv, char **envp)
     diag("compositor: display acquired\n");
 
     int rc;
-    if (argc >= 2 && strcmp(argv[1], "--demo") == 0) {
+    if (argc >= 2 && strcmp(argv[1], "--desktop") == 0) {
+        rc = run_desktop();
+    } else if (argc >= 2 && strcmp(argv[1], "--demo") == 0) {
         rc = run_demo(argc >= 3 ? argv[2] : "/WINCLIENT.ELF", argc - 2);
     } else {
         rc = run_single();

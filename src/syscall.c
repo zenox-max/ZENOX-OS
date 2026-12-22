@@ -262,7 +262,10 @@ static uint64_t sys_read(uint64_t fd, uint64_t buf, uint64_t len,
         }
         uint64_t got = 0;
         size_t chunk = len > sizeof(kbuf) ? sizeof(kbuf) : (size_t)len;
-        int rc = pipe_read((pipe_t *)e->object, kbuf, chunk, &got);
+        int rc = pipe_read((pipe_t *)e->object, kbuf, chunk, &got, (a4 & ZX_READ_NONBLOCK) != 0);
+        if (rc == PIPE_EAGAIN) {
+            return (uint64_t)ZX_ERR(ZX_EAGAIN);
+        }
         if (rc != PIPE_OK) {
             return (uint64_t)ZX_ERR(ZX_EIO);
         }

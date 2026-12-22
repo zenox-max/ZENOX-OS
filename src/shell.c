@@ -4815,7 +4815,7 @@ static void pipe_reader_worker(void *arg)
 {
     char buf[8];
     uint64_t done = 0;
-    if (pipe_read((pipe_t *)arg, buf, 4, &done) == PIPE_OK && done == 4) {
+    if (pipe_read((pipe_t *)arg, buf, 4, &done, false) == PIPE_OK && done == 4) {
         uint32_t v;
         memcpy(&v, buf, 4);
         g_pipe_read_value = v;
@@ -4850,11 +4850,11 @@ static void test_pipe(void)
     pipe_ref_write(p);
     if (pipe_write(p, "hello", 5, &done) != PIPE_OK || done != 5) fails |= 1u << 0;
     memset(buf, 0, 8);
-    if (pipe_read(p, buf, 8, &done) != PIPE_OK || done != 5 || memcmp(buf, "hello", 5) != 0) {
+    if (pipe_read(p, buf, 8, &done, false) != PIPE_OK || done != 5 || memcmp(buf, "hello", 5) != 0) {
         fails |= 1u << 0;
     }
     pipe_close_write(p);
-    if (pipe_read(p, buf, 8, &done) != PIPE_OK || done != 0) fails |= 1u << 1; /* EOF */
+    if (pipe_read(p, buf, 8, &done, false) != PIPE_OK || done != 0) fails |= 1u << 1; /* EOF */
     pipe_close_read(p);
 
     /* Broken pipe: the read end is gone. */
@@ -4904,7 +4904,7 @@ static void test_pipe(void)
         if (thread_create("pipe-writer", pipe_writer_worker, c) == NULL) fails |= 1u << 4;
         thread_sleep(2);
         if (g_pipe_writer_done) fails |= 1u << 4; /* blocked on a full pipe */
-        if (pipe_read(c, buf, 512, &done) != PIPE_OK || done != 512) fails |= 1u << 4;
+        if (pipe_read(c, buf, 512, &done, false) != PIPE_OK || done != 512) fails |= 1u << 4;
         for (int i = 0; i < 50 && !g_pipe_writer_done; i++) {
             thread_sleep(1);
         }
@@ -4969,7 +4969,7 @@ static void test_pipe(void)
                 (void)process_wait((int64_t)~0ull, &status, &child);
                 uint64_t total = 0;
                 while (total < sizeof(buf)) {
-                    if (pipe_read(e, buf + total, sizeof(buf) - total, &done) != PIPE_OK || done == 0) {
+                    if (pipe_read(e, buf + total, sizeof(buf) - total, &done, false) != PIPE_OK || done == 0) {
                         break;
                     }
                     total += done;
@@ -5042,7 +5042,7 @@ static void test_pipe(void)
             uint64_t moved = 0;
             for (int i = 0; i < 128; i++) {
                 if (pipe_write(tp, chunk, sizeof(chunk), &done) != PIPE_OK || done != sizeof(chunk)) break;
-                if (pipe_read(tp, buf, sizeof(chunk), &done) != PIPE_OK || done != sizeof(chunk)) break;
+                if (pipe_read(tp, buf, sizeof(chunk), &done, false) != PIPE_OK || done != sizeof(chunk)) break;
                 moved += sizeof(chunk);
             }
             const uint64_t t1 = rdtsc();

@@ -114,7 +114,9 @@ typedef struct {
 
 _Static_assert(sizeof(zx_input_event_t) == 36, "input event ABI");
 
+#define ZX_EAGAIN     11
 #define ZX_EPERM      1
+#define ZX_READ_NONBLOCK 1u
 #define ZX_ENOENT     2
 #define ZX_EIO        5
 #define ZX_ENOEXEC    8
@@ -189,6 +191,7 @@ long zx_getpid(void);
 __attribute__((noreturn)) void zx_exit(int status);
 long zx_write(int fd, const void *buf, zx_u64 len);
 long zx_read(int fd, void *buf, zx_u64 len);
+long zx_read_flags(int fd, void *buf, zx_u64 len, zx_u32 flags);
 long zx_open(const char *path, zx_u32 flags);
 long zx_close(int fd);
 long zx_stat(const char *path, zx_stat_t *st);

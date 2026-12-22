@@ -13,7 +13,9 @@ extern "C" {
  * to it (a descriptor owns exactly one reference, duplication adds one).
  * The pipe object is freed when both endpoint counts reach zero.
  */
-#define PIPE_MAX         8
+/* 16 pipes: two per compositor client (request/reply), leaving room for
+ * shell pipelines at the same time. Static cost: 16 x 4 KiB. */
+#define PIPE_MAX         16
 #define PIPE_BUFFER_SIZE 4096
 
 #define PIPE_OK     0

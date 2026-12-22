@@ -14,17 +14,19 @@ track unless the independent kernel has grown processes, user mode, a
 filesystem and a GPU-capable driver stack. Be explicit about which track and
 which kernel features a desktop component actually runs on.
 
-## Current implementation (M7.3.2: first compositor)
+## Current implementation (M7.3.3: bounded multi-window compositor)
 
-- `/COMPOSITOR.ELF` runs in ring 3, owns the display capability and serves one
-  client over a pipe pair; `/SURFTEST.ELF` owns a double-buffered shared-memory
-  surface and commits damage.
-- Protocol: fixed 136-byte messages, versioned, every field validated; buffers
-  are held by the compositor between commit and release ack.
-- The compositor forwards bounded damage rectangles through `SYS_DISPLAY`; the
-  kernel performs the framebuffer copy.
+- `/COMPOSITOR.ELF` runs in ring 3, owns the display capability and manages a
+  fixed registry of up to four windows with deterministic z-order, composing
+  opaque surfaces into a full-screen shared-memory composition buffer and
+  presenting only damaged regions through `SYS_DISPLAY`.
+- Protocol v2: fixed 136-byte versioned messages, generation-tagged window ids,
+  double-buffered surfaces with release acknowledgements, MOVE/RAISE/LOWER/
+  SHOW/HIDE, and an EVENT channel used by the scripted demo.
+- `/WINCLIENT.ELF` is one window per process; `/SURFTEST.ELF` keeps the
+  single-client path working.
 - Details: `docs/compositor-protocol.md`, `docs/compositor-architecture.md`.
-- Console/pointer layering over presented pixels is still unresolved.
+- Still missing: decorations, focus, input routing, console/window layering.
 
 ## Engineering responsibilities
 

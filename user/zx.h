@@ -11,6 +11,10 @@
  * registers (the kernel does not preserve them).
  */
 
+typedef unsigned char zx_u8;
+typedef signed char zx_i8;
+typedef unsigned short zx_u16;
+typedef signed short zx_i16;
 typedef unsigned long zx_u64;
 typedef long zx_i64;
 typedef unsigned int zx_u32;

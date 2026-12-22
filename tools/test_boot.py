@@ -453,6 +453,39 @@ def main():
                 ser.send(b"SURFTEST.ELF\n")
                 ser.wait_for("surftest: all checks passed", mark=mark, timeout=120)
                 check("compositor recovered after client crash", True)
+                # ---- bounded multi-window compositor demo ----
+                # Each phase samples window pixels: (x, y, expected gray).
+                demo_phases = [
+                    (0, [(320, 220, 0x40), (450, 320, 0x40)]),
+                    (1, [(450, 320, 0x70)]),
+                    (2, [(450, 320, 0xA0), (520, 380, 0xA0)]),
+                    (3, [(950, 150, 0x30)]),
+                    (4, [(950, 150, 0x30)]),
+                    (5, [(450, 320, 0x40)]),
+                    (6, [(520, 380, 0x70), (560, 350, 0xA0)]),
+                    (7, [(560, 350, 0x00)]),
+                    (8, [(560, 350, 0x00), (720, 420, 0xA0), (450, 320, 0x40)]),
+                    (9, [(520, 280, 0x00), (520, 380, 0x00)]),  # C already moved away
+                    (10, [(320, 220, 0x00)]),
+                    (11, [(950, 150, 0x00)]),
+                    (12, [(720, 420, 0x00)]),
+                ]
+                demo_ppm = os.path.join(BUILD, "demo.ppm")
+                mark = ser.mark()
+                ser.send(b"COMPOSITOR.ELF --demo /WINCLIENT.ELF /WINCLIENT.ELF /WINCLIENT.ELF /WINCLIENT.ELF /WINCLIENT.ELF\n")
+                for idx, points in demo_phases:
+                    ser.wait_for("compositor: phase %d " % idx, mark=mark, timeout=180)
+                    compmon.command("screendump " + demo_ppm.replace("\\", "/"))
+                    bad = []
+                    for (px, py, gray) in points:
+                        got = ppm_pixel(demo_ppm, px, py)
+                        if got != (gray, gray, gray):
+                            bad.append("(%d,%d)=%r want %02x" % (px, py, got, gray))
+                    check("compositor demo phase %d" % idx, not bad, "; ".join(bad))
+                    mark = ser.mark()
+                    ser.send(b"go\n")
+                ser.wait_for("compositor: demo complete", mark=mark, timeout=180)
+                check("compositor demo completed", True)
             finally:
                 compmon.close()
 

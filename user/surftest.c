@@ -95,6 +95,8 @@ int main(int argc, char **argv, char **envp)
     m.shm_handle = shm.handle;
     m.w = SURF_W;
     m.h = SURF_H;
+    m.x = -1; /* let the compositor place it */
+    m.y = -1;
     m.pitch = SURF_PITCH;
     m.format = display_format;
     if (comp_send(wr, &m) != 1 || expect_msg(rd, COMP_MSG_CREATED, &m) != 0) {
@@ -103,18 +105,20 @@ int main(int argc, char **argv, char **envp)
     }
     const int win_x = m.x;
     const int win_y = m.y;
+    const zx_u32 window = m.window;
     printf("surftest: created surface %u at %d,%d size %dx%d\n",
-           (unsigned)m.surface, win_x, win_y, (int)m.w, (int)m.h);
+           (unsigned)window, win_x, win_y, (int)m.w, (int)m.h);
 
     /* First frame: the whole surface. */
     comp_msg_init(&m, COMP_MSG_COMMIT);
+    m.window = window;
     m.buffer = 0;
     m.damage_count = 1;
     m.damage[0][0] = 0;
     m.damage[0][1] = 0;
     m.damage[0][2] = SURF_W;
     m.damage[0][3] = SURF_H;
-    if (comp_send(wr, &m) != 1 || expect_msg(rd, COMP_MSG_RELEASE, &m) != 0 || m.buffer != 0) {
+    if (comp_send(wr, &m) != 1) {
         printf("surftest: commit 0 failed\n");
         return 1;
     }
@@ -125,14 +129,20 @@ int main(int argc, char **argv, char **envp)
     memcpy(base + (zx_u64)SURF_PITCH * SURF_H, base, (zx_u64)SURF_PITCH * SURF_H);
     put_gray(base + (zx_u64)SURF_PITCH * SURF_H, SURF_PITCH, 100, 60, 20, 20, 0xA0);
     comp_msg_init(&m, COMP_MSG_COMMIT);
+    m.window = window;
     m.buffer = 1;
     m.damage_count = 1;
     m.damage[0][0] = 100;
     m.damage[0][1] = 60;
     m.damage[0][2] = 20;
     m.damage[0][3] = 20;
-    if (comp_send(wr, &m) != 1 || expect_msg(rd, COMP_MSG_RELEASE, &m) != 0 || m.buffer != 1) {
+    if (comp_send(wr, &m) != 1) {
         printf("surftest: commit 1 failed\n");
+        return 1;
+    }
+    /* The previous front buffer is released once the new one is displayed. */
+    if (expect_msg(rd, COMP_MSG_RELEASE, &m) != 0 || m.buffer != 0) {
+        printf("surftest: release for buffer 0 missing\n");
         return 1;
     }
     printf("surftest: presented buffer 1 damage\n");
@@ -155,6 +165,7 @@ int main(int argc, char **argv, char **envp)
 
     /* Invalid damage must be rejected by the compositor. */
     comp_msg_init(&m, COMP_MSG_COMMIT);
+    m.window = window;
     m.buffer = 0;
     m.damage_count = 1;
     m.damage[0][0] = 0;
@@ -169,6 +180,7 @@ int main(int argc, char **argv, char **envp)
     }
 
     comp_msg_init(&m, COMP_MSG_DESTROY);
+    m.window = window;
     if (comp_send(wr, &m) != 1 || expect_msg(rd, COMP_MSG_DESTROYED, &m) != 0) {
         failures++;
         printf("surftest: destroy failed\n");

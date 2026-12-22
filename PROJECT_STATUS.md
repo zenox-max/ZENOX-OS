@@ -649,6 +649,34 @@ Findings and the proposed architecture are in `docs/compositor-architecture.md`.
   per run; no new kernel code or dependency.
 - Documented in `docs/compositor-protocol.md`.
 
+## M7.3.3 summary
+
+- **Bounded multi-window compositor** (`user/compositor.c`): a fixed
+  registry of four windows with generation-tagged ids, deterministic z-order
+  (create at front, raise, lower, remove on destroy), and real opaque
+  composition into a full-screen shared-memory composition buffer. Only
+  damaged regions are presented through `SYS_DISPLAY`.
+- **Damage**: bounded merged list (8 rectangles) fed by commits, creation,
+  moves, z-order changes, visibility changes, destruction and client crashes;
+  overflow degrades to one full-screen recomposition; damage is only cleared
+  after a successful present.
+- **Buffer synchronization**: one front (held) buffer per window; on commit
+  the displaced front is released, so every accepted commit ends in exactly
+  one outcome (release of the previous buffer, an error, or disconnection
+  cleanup). The writable shared mapping is a documented protocol-discipline
+  limitation, not kernel-enforced protection.
+- **Protocol v2** (`user/comp.h`, `docs/compositor-protocol.md`): v1 layout
+  preserved (the event field reuses padding), plus MOVE/RAISE/LOWER/SHOW/HIDE/
+  ACK/EVENT and generation-tagged window ids.
+- **Tests**: harness-driven multi-window demo with thirteen pixel-verified
+  phases (overlap z-order, raise, lower, hide, show+move restoration, destroy,
+  client crash, fourth window, capacity limit), plus the preserved
+  single-client SURFTEST checks.
+- **Measurements**: kernel 294,400 -> 294,912 bytes (+512; the only kernel
+  change is the pipe pool 8 -> 16, +32 KiB static RAM, needed for two pipes per
+  client); ISO unchanged at 659,456 bytes; compositor 36,704 bytes, surftest
+  27,488, winclient 27,776; composition buffer 3.52 MiB; four window surfaces
+  at most 960,000 bytes (240,000 per window, double buffered).
 ## Build status
 
 - `.\build.ps1` - **passing**. Produces

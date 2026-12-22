@@ -1,109 +1,141 @@
-# ZenoxOS Compositor Protocol v1 (single surface)
+# ZenoxOS Compositor Protocol v2 (bounded multi-window)
 
-Status: implemented in M7.3.2 by `user/compositor.c` (`/COMPOSITOR.ELF`) and
-`user/surftest.c` (`/SURFTEST.ELF`); definitions in `user/comp.h`.
-`docs/compositor-architecture.md` describes the long-term architecture; this
-document describes what exists.
+Status: implemented in M7.3.3 by `user/compositor.c` (`/COMPOSITOR.ELF`),
+`user/winclient.c` (`/WINCLIENT.ELF`) and `user/surftest.c`
+(`/SURFTEST.ELF`); definitions in `user/comp.h`. `docs/compositor-architecture.md`
+describes the long-term architecture; this document describes what exists.
 
 ## Roles and ownership
 
-- **Client (application)**: owns the shared-memory surface (pixel buffers),
-  draws into it, commits damage, waits for buffer release acks.
-- **Compositor**: owns the display capability (`SYS_DISPLAY`), validates and
-  merges damage, forwards bounded presentation requests, acknowledges
-  buffers.
-- The kernel owns memory protection, the shared mappings, input events and
-  the actual framebuffer copy.
+- **Client (application)**: owns its shared-memory surface (two pixel buffers),
+  draws, commits damage, requests window operations, waits for buffer release
+  acknowledgements.
+- **Compositor**: owns the display capability, the window registry and z-order,
+  the composition buffer, damage merging and presentation.
+- **Kernel**: memory protection, shared mappings, input events, the validated
+  framebuffer copy (`SYS_DISPLAY`).
 
-There is no service manager yet. The client creates two pipes and spawns the
-compositor with `spawn_stdio`:
+Two launch arrangements exist:
 
-```
-client --(pipe A: write)--> COMPOSITOR.ELF stdin  (fd 0)
-client <--(pipe B: read)--- COMPOSITOR.ELF stdout (fd 1)
-```
+| Mode | Channel |
+|---|---|
+| Single client (`COMPOSITOR.ELF`) | client spawns the compositor with stdin/stdout pipe ends (M7.3.2 arrangement) |
+| Demo (`COMPOSITOR.ELF --demo CLIENT.ELF ...`) | the compositor spawns each client with its own pipe pair |
 
-The compositor's diagnostics go to fd 2 (the console); its stdout is the
-protocol channel and is never used for text.
+There is no service manager or named channel yet.
 
 ## Message ABI
 
-`comp_msg_t` is a fixed 136-byte structure (static-asserted in `comp.h`):
-`type, version, size, surface, buffer, shm_handle, x, y, w, h, pitch, format,
-damage_count, damage[4][4], error`. Every receiver validates `type`, `version`,
-`size` and all fields.
+`comp_msg_t` is a fixed 136-byte structure (static-asserted): `type, version,
+size, window, buffer, event, shm_handle, x, y, w, h, pitch, format,
+damage_count, damage[4][4], error`. v2 reuses the v1 padding for `event`, so
+every other field keeps its v1 offset; the version field distinguishes them and
+every receiver validates `type`, `version`, `size` and all fields.
 
-| Message | Direction | Meaning |
+Window ids are generation tagged: `(generation << 8) | slot` with slot 0..3 and
+a monotonically increasing generation per slot, so a stale id can never refer
+to a newly created window.
+
+| Message | Direction | Fields |
 |---|---|---|
-| `HELLO` | client -> comp | protocol version |
-| `WELCOME` | comp -> client | display width/height in `x/y`, pitch in `w`, format |
-| `CREATE` | client -> comp | `shm_handle`, surface `w/h/pitch/format` |
-| `CREATED` | comp -> client | `surface`, window position `x/y`, size `w/h` |
-| `COMMIT` | client -> comp | `buffer`, `damage_count`, `damage[][]` |
-| `RELEASE` | comp -> client | `buffer` may be reused |
-| `DESTROY` / `DESTROYED` | client/comp | surface teardown |
-| `ERROR` | comp -> client | `error` code |
-| `SHUTDOWN` | client -> comp | orderly compositor exit |
+| `HELLO` | client -> comp | version |
+| `WELCOME` | comp -> client | display `x/y`, pitch `w`, `format` |
+| `CREATE` | client -> comp | `shm_handle`, `w/h/pitch/format`, position `x/y` (negative = default bottom-right) |
+| `CREATED` | comp -> client | `window`, position `x/y`, size `w/h` |
+| `COMMIT` | client -> comp | `window`, `buffer`, `damage_count`, `damage[][]` |
+| `RELEASE` | comp -> client | `window`, `buffer` may be reused |
+| `MOVE` | client -> comp | `window`, new `x/y` |
+| `RAISE` / `LOWER` | client -> comp | `window` |
+| `SHOW` / `HIDE` | client -> comp | `window` |
+| `ACK` | client -> comp | `window` (a non-commit operation is done) |
+| `DESTROY` / `DESTROYED` | client/comp | `window` |
+| `EVENT` | comp -> client | `event` code (scenario driver) |
+| `ERROR` | comp -> client | `error` |
+| `SHUTDOWN` | client -> comp | `window` |
 
-Error codes: `VERSION`, `STATE`, `INVALID`, `NOMEM`, `BUSY`, `DISPLAY`.
+Error codes: `VERSION`, `STATE`, `INVALID`, `NOMEM`, `BUSY`, `DISPLAY`,
+`LIMIT`.
 
-## Surface and buffer synchronization
+## Window registry and capacity
 
-- The client creates one shared-memory object holding **two** buffers of
-  `pitch * height` bytes (`SYS_SHM_CREATE`), and passes the capability handle
-  in `CREATE`; the compositor maps it (`SYS_SHM_MAP`).
-- Buffer states: *free* (the client may write) or *held* (committed, the
-  compositor may read). The client must not write a held buffer, and must wait
-  for `RELEASE` before reusing it.
-- The compositor rejects a commit of an already-held buffer, an out-of-range
-  buffer index, or damage outside the surface.
-- Shared memory provides no synchronization by itself: this protocol is the
-  synchronization. A malicious client can still write a held buffer (the
-  mapping is writable by both); the compositor cannot prevent that and trusts
-  the client to honor the protocol. Documented limitation.
+`COMP_MAX_WINDOWS = 4` fixed-capacity entries. Each registered window holds:
+generation-tagged id, owning client, shared-memory handle, mapped base/size,
+width, height, pitch, format, position, visibility, z-order membership, front
+buffer index. `CREATE` beyond the capacity is rejected with `ERROR(LIMIT)`;
+there is no dynamic growth.
 
-## Damage semantics
+## Z-order
 
-- 1..4 rectangles per commit, each `x >= 0, y >= 0, w > 0, h > 0,
-  x+w <= surface width, y+h <= surface height`, otherwise `ERROR INVALID`.
-- Touching/overlapping rectangles are merged into bounding boxes; if the
-  merged list exceeds four entries it degrades to one full-surface rectangle.
-- Each final rectangle becomes one `SYS_DISPLAY_PRESENT` call (source offset
-  inside the buffer, surface pitch, window-translated destination). The
-  first surface frame is a full-surface commit; later frames are partial.
+The compositor keeps an ordered array of registered windows, front (top)
+first. `CREATE` inserts at the front, `RAISE` moves to the front, `LOWER` moves
+to the back, `DESTROY` removes the entry. Every change damages the affected
+window rectangle, forcing recomposition of that region.
 
-## Compositor window placement
+## Composition algorithm
 
-`win_x = display.width - surface.w - 24`, `win_y = display.height - surface.h -
-64` (clamped to 0). Returned to the client in `CREATED`.
+The compositor owns a full-screen composition buffer (a shared-memory object of
+`width * height * 4` bytes, the same format as the display). For each damaged
+rectangle:
+
+1. Fill the rectangle with the background (black).
+2. Walk the z-order from back to front; for each visible window with a front
+   buffer, intersect its rectangle with the damage rectangle, clip to screen
+   bounds and copy the corresponding source rows into the composition buffer.
+3. Present the rectangle from the composition buffer through
+   `SYS_DISPLAY_PRESENT`.
+
+Opaque copies only - no alpha blending, shadows or effects. A window without a
+committed buffer is skipped, so a lower window shows through correctly.
+Because the region is always rebuilt from the background plus every window
+below it, moving or destroying the top window restores the previously covered
+content exactly.
+
+## Damage
+
+Bounded list (8 rectangles) per presentation, merged into bounding boxes on
+contact. Sources of damage: commits (client rectangles translated to screen),
+window creation, move (old and new rectangle), raise/lower, show/hide and
+destroy/crash. Capacity overflow degrades to one full-screen recomposition.
+Damage is only cleared for regions actually presented.
+
+## Buffer lifecycle
+
+Each window has at most one *front* (held) buffer:
+
+| State | Meaning |
+|---|---|
+| `FREE` | the client may draw into it |
+| `HELD` | committed and displayed; must not be written |
+
+On `COMMIT(b)` the compositor composes `b`, and on success sends `RELEASE` for
+the *previous* front (if any) and makes `b` the front. A client therefore gets a release only after its next commit; with two buffers it always has one free. Every accepted commit ends in exactly one of: presented + release for the displaced buffer, an `ERROR`, or client disconnection cleanup. Releases for a buffer that is not the previous front cannot occur (single front per window).
+
+**Limitation:** shared memory is writable by both sides. The protocol's discipline is not kernel-enforced memory protection - a malicious client can write a held buffer. This is documented, not claimed away.
 
 ## Lifecycle
 
 | Event | Result |
 |---|---|
-| Client crash / pipe close | compositor reads EOF, unmaps the surface, releases the display, exits |
-| Compositor failure | the client's pipe reads fail; the client exits; the shared object is released by process teardown |
-| Display busy (previous owner exiting) | the compositor retries `ACQUIRE` for up to ~1 s |
-| Normal shutdown | `DESTROY` -> `DESTROYED` -> `SHUTDOWN` -> compositor exits after releasing the display |
+| Client crash / pipe EOF | compositor unregisters the window, unmaps its surface, damages its rectangle, flushes |
+| `DESTROY` | `DESTROYED` sent, window removed, surface unmapped, damage flushed |
+| Capacity reached | `ERROR(LIMIT)`, nothing registered |
+| Mapping failure | `ERROR(INVALID/NOMEM)`, nothing registered |
+| Compositor exit | all surfaces unmapped, composition buffer released, display released |
 
-Recovery is by re-running the client (a new compositor instance); verified by
-running the client again after a crash and after a normal exit.
+## Demo scenario (`--demo`)
 
-## Display and console coexistence
-
-The compositor presents directly to the live framebuffer through
-`SYS_DISPLAY`; the text console continues to draw its own content. Presented
-pixels can be overwritten by console repaints - a documented limitation until a
-real windowing layer exists. The kernel pointer overlay is refreshed after
-every present (`gfx_live_modified`), so it never leaves stale pixels.
+The compositor spawns the clients and drives a scripted scenario (one phase at
+a time); each phase prints `compositor: phase N <name> ready` and waits for a
+`go` line on the console so a harness can verify pixels deterministically.
+Phases: three windows created in z-order, a fourth window, a fifth client
+rejected by the capacity limit, raise A, lower C, hide C, show + move C,
+destroy B, crash A, destroy D, destroy C.
 
 ## Current limitations
 
-- Exactly one application surface and one client per compositor instance.
-- No window manager, z-order, decorations, focus or multi-client rendezvous
-  (no named channels / service manager).
-- Opaque pass-through composition only (no per-pixel blending by the
-  compositor).
-- No vsync or frame pacing; each commit is presented immediately.
-- Console/pointer layering is not solved (compositor paints over the console).
-- Buffer-reuse discipline relies on the client following the protocol.
+- Maximum four windows, one front buffer per window, opaque composition only.
+- No window decorations, focus, input routing, dragging or resizing.
+- Console output can repaint over composed pixels (no console/window layering).
+- Buffer-reuse discipline relies on the client.
+- The demo drives clients through a test-only `EVENT` message.
+- Single CPU only; validated under QEMU/OVMF.

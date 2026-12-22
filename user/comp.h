@@ -1,31 +1,46 @@
 #pragma once
 /*
- * ZenoxOS compositor protocol v1 (single surface).
+ * ZenoxOS compositor protocol v2 (bounded multi-window).
  *
- * Control messages are fixed-size structures exchanged over a pipe pair;
- * pixel data lives in a shared-memory object owned by the client. Every
- * message carries its type, the protocol version and its own size, and every
- * field is validated by the receiver.
+ * Control messages are fixed-size structures exchanged over a pipe pair; pixel
+ * data lives in shared-memory objects owned by the clients. Every message
+ * carries its type, the protocol version and its own size, and every field is
+ * validated by the receiver.
+ *
+ * v2 adds window identifiers (generation tagged), MOVE/RAISE/LOWER/SHOW/HIDE,
+ * ACK and EVENT. The message layout is v1-compatible: `event` reuses the
+ * padding the v1 structure had, so every other field keeps its offset.
  */
 #include "zxlib.h"
 
-#define COMP_PROTO_VERSION 1u
+#define COMP_PROTO_VERSION 2u
 #define COMP_MAX_DAMAGE    4u
 #define COMP_MAX_DIM       2048u
 #define COMP_BUFFERS       2u
-#define COMP_SURFACE_ID    1u
+#define COMP_MAX_WINDOWS   4u
+
+/* Window id: (generation << 8) | slot. Slot 0 is reserved for the single
+ * client mode, demo clients use slots 1..COMP_MAX_WINDOWS. */
+#define COMP_WINDOW_ID(slot, gen) (((zx_u32)(gen) << 8) | (zx_u32)(slot))
 
 enum {
-    COMP_MSG_HELLO = 1,  /* client -> compositor: version */
-    COMP_MSG_WELCOME = 2,/* compositor -> client: display width/height/pitch/format */
-    COMP_MSG_CREATE = 3, /* client -> compositor: shm handle + surface geometry */
-    COMP_MSG_CREATED = 4,/* compositor -> client: surface id + window rect */
-    COMP_MSG_COMMIT = 5, /* client -> compositor: buffer + damage rectangles */
-    COMP_MSG_RELEASE = 6,/* compositor -> client: buffer may be reused */
-    COMP_MSG_DESTROY = 7,/* client -> compositor */
+    COMP_MSG_HELLO = 1,   /* client -> compositor: version */
+    COMP_MSG_WELCOME = 2, /* compositor -> client: display w/h, pitch, format */
+    COMP_MSG_CREATE = 3,  /* client -> compositor: shm handle + surface geometry */
+    COMP_MSG_CREATED = 4, /* compositor -> client: window id + on-screen rect */
+    COMP_MSG_COMMIT = 5,  /* client -> compositor: buffer + damage rectangles */
+    COMP_MSG_RELEASE = 6, /* compositor -> client: buffer may be reused */
+    COMP_MSG_DESTROY = 7,
     COMP_MSG_DESTROYED = 8,
-    COMP_MSG_ERROR = 9,  /* compositor -> client */
-    COMP_MSG_SHUTDOWN = 10
+    COMP_MSG_ERROR = 9,
+    COMP_MSG_SHUTDOWN = 10,
+    COMP_MSG_MOVE = 11,   /* client -> compositor: x, y */
+    COMP_MSG_RAISE = 12,  /* client -> compositor: bring to front */
+    COMP_MSG_LOWER = 13,  /* client -> compositor: send to back */
+    COMP_MSG_SHOW = 14,
+    COMP_MSG_HIDE = 15,
+    COMP_MSG_ACK = 16,    /* client -> compositor: non-commit operation done */
+    COMP_MSG_EVENT = 17   /* compositor -> client: event code (test scenario) */
 };
 
 enum {
@@ -35,15 +50,28 @@ enum {
     COMP_ERR_INVALID = 3,
     COMP_ERR_NOMEM = 4,
     COMP_ERR_BUSY = 5,
-    COMP_ERR_DISPLAY = 6
+    COMP_ERR_DISPLAY = 6,
+    COMP_ERR_LIMIT = 7
+};
+
+/* Scenario events used by the demo driver. */
+enum {
+    COMP_EV_CREATE = 1,
+    COMP_EV_RAISE = 2,
+    COMP_EV_LOWER = 3,
+    COMP_EV_HIDE = 4,
+    COMP_EV_SHOW_MOVE = 5,
+    COMP_EV_DESTROY = 6,
+    COMP_EV_CRASH = 7
 };
 
 typedef struct {
     zx_u32 type;
     zx_u32 version;
     zx_u32 size;
-    zx_u32 surface;
+    zx_u32 window;     /* generation-tagged window id */
     zx_u32 buffer;
+    zx_u32 event;      /* EVENT code; 0 otherwise */
     zx_u64 shm_handle;
     zx_i32 x;
     zx_i32 y;

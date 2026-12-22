@@ -197,6 +197,17 @@ int main(int argc, char **argv, char **envp)
         CHECK(zx_write(fds3[1], "z", 1) == -ZX_EPIPE);
         CHECK(zx_close(fds3[1]) == 0);
         CHECK(zx_pipe(0) == -ZX_EINVAL);
+        /* non-blocking reads: EAGAIN when empty, data when present, EOF after close */
+        int fds4[2];
+        char nb[4];
+        CHECK(zx_pipe(fds4) == 0);
+        CHECK(zx_read_flags(fds4[0], nb, sizeof(nb), ZX_READ_NONBLOCK) == -ZX_EAGAIN);
+        CHECK(zx_write(fds4[1], "hi", 2) == 2);
+        CHECK(zx_read_flags(fds4[0], nb, sizeof(nb), ZX_READ_NONBLOCK) == 2);
+        CHECK(zx_read_flags(fds4[0], nb, sizeof(nb), ZX_READ_NONBLOCK) == -ZX_EAGAIN);
+        CHECK(zx_close(fds4[1]) == 0);
+        CHECK(zx_read_flags(fds4[0], nb, sizeof(nb), ZX_READ_NONBLOCK) == 0); /* EOF */
+        CHECK(zx_close(fds4[0]) == 0);
         CHECK(zx_dup2(99, 5) == -ZX_EBADF);
     }
 

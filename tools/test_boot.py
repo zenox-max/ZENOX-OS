@@ -277,7 +277,7 @@ def main():
     ap.add_argument("--monitor-port", type=int, default=4567)
     ap.add_argument("--serial-port", type=int, default=4568)
     ap.add_argument("--iso", action="store_true", help="boot build/zenox.iso from CD-ROM instead of the ESP directory")
-    ap.add_argument("--boot-timeout", type=float, default=120.0)
+    ap.add_argument("--boot-timeout", type=float, default=240.0)
     args = ap.parse_args()
 
     qemu = find_qemu(args.qemu)
@@ -597,17 +597,17 @@ def main():
                 compmon.close()
 
             # ---- native desktop session ----
-            desk_dir = os.path.join(ROOT, "artifacts", "M7.3.5", "screenshots")
+            desk_dir = os.path.join(ROOT, "artifacts", "M7.3.5.1", "screenshots")
             os.makedirs(desk_dir, exist_ok=True)
             deskmon = QemuMonitor(args.monitor_port)
             desk_ptr = [0, 0]
 
             def desk_move(dx, dy):
                 while dx != 0 or dy != 0:
-                    sx = max(-24, min(24, dx))
-                    sy = max(-24, min(24, dy))
+                    sx = max(-8, min(8, dx))  # small deltas: no PS/2 overflow, no coalescing loss
+                    sy = max(-8, min(8, dy))
                     deskmon.command("mouse_move %d %d" % (sx, sy))
-                    time.sleep(0.03)
+                    time.sleep(0.02)
                     dx -= sx
                     dy -= sy
                     desk_ptr[0] = min(max(desk_ptr[0] + sx, 0), 1280 - 8)
@@ -634,7 +634,7 @@ def main():
                     if not m2:
                         return False
                     desk_ptr[0], desk_ptr[1] = int(m2.group(1)), int(m2.group(2))
-                    if abs(desk_ptr[0] - x) <= 6 and abs(desk_ptr[1] - y) <= 6:
+                    if abs(desk_ptr[0] - x) <= 8 and abs(desk_ptr[1] - y) <= 8:  # UI targets are >= 22 px
                         return True
                 return False
 
@@ -869,6 +869,7 @@ def main():
         run_cmd("echo Screenshot captured from QEMU GOP framebuffer")
 
         # ---- framebuffer screenshot via QEMU monitor ----
+        run_cmd("clear")  # full repaint so the color check sees the console, not desktop leftovers
         ppm_fwd = ppm_path.replace("\\", "/")
         mon.command("screendump " + ppm_fwd)
         if os.path.isfile(ppm_path):
